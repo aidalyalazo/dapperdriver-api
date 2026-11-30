@@ -22,9 +22,20 @@ router.get(
       in_stock,
       source,
       on_sale,
-      page = 1,
-      limit = 40,
     } = req.query;
+
+    // The shipped boutique storefront asks for one boutique's products with no
+    // page or limit and never pages, so the default of 40 hid everything past a
+    // boutique's 40 newest items. A request scoped to ONE boutique with no
+    // explicit limit gets that boutique's whole catalog (bounded); everything
+    // else keeps the page size it asked for.
+    const BOUTIQUE_CATALOG_LIMIT = 1000;
+    const MAX_LIMIT = 1000;
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const requestedLimit = parseInt(req.query.limit, 10);
+    const limit = Number.isFinite(requestedLimit) && requestedLimit > 0
+      ? Math.min(requestedLimit, MAX_LIMIT)
+      : (boutique_id ? BOUTIQUE_CATALOG_LIMIT : 40);
 
     // "Sale" is a computed condition (compare_price > price), not a real category.
     // PostgREST can't compare two columns in a filter, so when on_sale is requested we

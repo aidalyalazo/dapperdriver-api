@@ -23,7 +23,7 @@ const SHOPIFY_SCOPE = 'read_products,read_inventory,write_inventory';
  * Generate Shopify OAuth install URL.
  * boutique_id is passed as state so we can link the callback to the boutique.
  */
-function buildInstallUrl(shopDomain, boutiqueId) {
+function buildInstallUrl(shopDomain, boutiqueId, extraState = {}) {
   // Per-store custom-distribution app when the domain is mapped in
   // SHOPIFY_APPS; platform-wide app otherwise.
   const { getAppForShop } = require('../utils/shopifyApps');
@@ -33,7 +33,7 @@ function buildInstallUrl(shopDomain, boutiqueId) {
   const { signState } = require('../utils/oauthState');
   // aud + shop make the state single-purpose: the callback rejects states
   // minted by other flows or for a different store.
-  const state = signState({ aud: 'shopify-connect', boutique_id: boutiqueId, shop: shopDomain });
+  const state = signState({ ...extraState, aud: 'shopify-connect', boutique_id: boutiqueId, shop: shopDomain });
   const scope = encodeURIComponent(SHOPIFY_SCOPE);
   return `https://${shopDomain}/admin/oauth/authorize?client_id=${apiKey}&scope=${scope}&redirect_uri=${redirectUri}&state=${state}`;
 }
@@ -147,15 +147,10 @@ function nextPathFromLink(linkHeader) {
   return `/products.json?${limitPair}&${pageInfoPair}`;
 }
 
-// ── Category mapping ───────────────────────────────────────────────────────────
-// Normalize Shopify's freeform product_type (falling back to its tags) onto one of
-// DapperDriver's canonical shopper categories. See categoryNormalizer.js.
-const { normalizeCategory } = require('./categoryNormalizer');
-
-function mapShopifyCategory(productType, tags) {
-  const raw = (productType && String(productType).trim()) ? productType : (tags || '');
-  return normalizeCategory(raw);
-}
+// ── Product mapping ────────────────────────────────────────────────────────────
+// Option NAMES decide which Shopify option is the size and which the colour, and
+// categories come from type → title → tags, per store. See shopifyProductMapper.js.
+const { mapShopifyProduct, assignCategories, resolveVariantKey } = require('./shopifyProductMapper');
 
 // ── Product sync ───────────────────────────────────────────────────────────────
 
@@ -190,124 +185,204 @@ async function _syncProducts(integrationId) {
   const access_token = require('../utils/tokenCrypto').decrypt(integration.access_token);
 
   let imported = 0, skipped = 0, errors = 0;
+  const tally = { soldOutNotListed: 0, colorsWithoutPhoto: 0, retired: 0, retireHeldBack: 0, deletedByAdmin: 0 };
 
   try {
-  // Cursor-paginated (Link header rel="next"); 250 per page. Filters only on
-  // the first request — page_info cursors carry them.
-  let path = '/products.json?limit=250&published_status=published';
-  let pages = 0;
-  while (path) {
-    if (++pages > 400) throw new Error('Pagination runaway: more than 400 pages — aborting sync');
-    const { body: result, link } = await shopifyGetWithLink(shop_domain, access_token, path);
-    const products = result.products || [];
-    path = products.length ? nextPathFromLink(link) : null;
+    // Read the whole published catalog first (cursor-paginated via the Link
+    // header's rel="next"; filters ride only on the first request — page_info
+    // cursors carry them). Categories are assigned per STORE, so every product
+    // has to be seen before any is written.
+    const catalog = [];
+    let path = '/products.json?limit=250&published_status=published';
+    let pages = 0;
+    while (path) {
+      if (++pages > 400) throw new Error('Pagination runaway: more than 400 pages — aborting sync');
+      const { body: result, link } = await shopifyGetWithLink(shop_domain, access_token, path);
+      if (!result || !Array.isArray(result.products)) {
+        throw new Error('Shopify returned a catalog page without a products list');
+      }
+      catalog.push(...result.products);
+      path = result.products.length ? nextPathFromLink(link) : null;
+    }
 
-    for (const sp of products) {
+    const products = [];
+    const unmappedProductIds = new Set();
+    for (const sp of catalog) {
       try {
-        // Gift cards are not deliverable products — never import them.
-        // Exact-type match only ('giftcard', 'Gift Cards', 'gift-card'), so a
-        // merchandise type like 'Gift & Cards' or 'Gift Wrap' still imports.
-        if (/^gift[\s_-]*cards?$/i.test(String(sp.product_type || '').trim())) {
-          console.log(`[Shopify sync] Skipping gift card product ${sp.id} (${sp.title})`);
+        const m = mapShopifyProduct(sp);
+        if (m.skip) {
+          console.log(`[Shopify sync] Skipping product ${sp.id} (${sp.title}): ${m.skip}`);
           continue;
         }
-        // Use first variant for price/stock
-        const variant = sp.variants?.[0] || {};
-        const price = parseFloat(variant.price || sp.variants?.[0]?.price || '0');
-        const comparePrice = variant.compare_at_price
-          ? parseFloat(variant.compare_at_price) : null;
-
-        // Collect all available sizes from variants
-        const sizes = sp.variants
-          ?.filter(v => v.option1 && v.option1 !== 'Default Title')
-          .map(v => v.option1)
-          .filter((v, i, a) => a.indexOf(v) === i) || [];
-
-        const totalStock = sp.variants?.reduce((s, v) =>
-          s + (parseInt(v.inventory_quantity || 0)), 0) || 0;
-
-        // Per-size inventory keyed by size label — same { size: qty } shape as a
-        // manual product's size_inventory, so synced products track per-size stock
-        // (letter OR numeric sizes) identically. POS stays the source of truth.
-        const sizeInventory = {};
-        for (const v of sp.variants || []) {
-          if (v.option1 && v.option1 !== 'Default Title') {
-            sizeInventory[v.option1] = (sizeInventory[v.option1] || 0) + (parseInt(v.inventory_quantity || 0) || 0);
-          }
-        }
-        const sizeInv = Object.keys(sizeInventory).length ? sizeInventory : null;
-
-        // size label → POS variant id, so the order decrement targets the exact
-        // variant for the ordered size (not just the first variant).
-        const variantMap = {};
-        for (const v of sp.variants || []) {
-          if (v.option1 && v.option1 !== 'Default Title' && v.id != null) {
-            variantMap[v.option1] = String(v.id);
-          }
-        }
-        const varMap = Object.keys(variantMap).length ? variantMap : null;
-
-        const images = (sp.images || []).map(img => img.src).filter(Boolean);
-
-        // Check if we already imported this product
-        const { data: existing } = await supabaseAdmin
-          .from('integration_product_map')
-          .select('dapper_product_id')
-          .eq('integration_id', integrationId)
-          .eq('external_product_id', String(sp.id))
-          .single();
-
-        if (existing?.dapper_product_id) {
-          // Update stock only
-          await supabaseAdmin
-            .from('products')
-            .update({ stock: totalStock, size_inventory: sizeInv, updated_at: new Date().toISOString() })
-            .eq('id', existing.dapper_product_id);
-
-          await supabaseAdmin
-            .from('integration_product_map')
-            .update({ variant_map: varMap, last_stock_sync: new Date().toISOString() })
-            .eq('integration_id', integrationId)
-            .eq('external_product_id', String(sp.id));
-
-          skipped++;
-        } else {
-          // New to this integration — adopt a matching manual product if one
-          // exists (by SKU/name), else insert. Prevents duplicate listings.
-          const { importSyncedProduct } = require('./integrationProducts');
-          try {
-            const { adopted } = await importSyncedProduct({
-              boutiqueId: boutique_id,
-              integrationId,
-              source: 'shopify',
-              externalProductId: String(sp.id),
-              externalVariantId: String(variant.id || ''),
-              variantMap: varMap,
-              sku: variant.sku || null,
-              stock: totalStock,
-              fields: {
-                name:          sp.title,
-                description:   sp.body_html?.replace(/<[^>]*>/g, '') || null,
-                price:         price || 0.01,
-                compare_price: comparePrice,
-                category:      mapShopifyCategory(sp.product_type, sp.tags),
-                images,
-                sizes,
-                size_inventory: sizeInv,
-                tags:          sp.tags ? sp.tags.split(',').map(t => t.trim()) : [],
-              },
-            });
-            if (adopted) skipped++; else imported++;
-          } catch (e) {
-            console.error('[Shopify sync] Import error:', e.message); errors++; continue;
-          }
-        }
+        tally.colorsWithoutPhoto += m.excludedColors.length;
+        products.push(m);
       } catch (e) {
-        console.error('[Shopify sync] Product error:', sp.id, e.message);
+        console.error('[Shopify sync] Mapping error:', sp && sp.id, e.message);
+        if (sp && sp.id != null) unmappedProductIds.add(String(sp.id));
         errors++;
       }
     }
-  }
+    const categories = assignCategories(products);
+
+    // Every mapping this integration already has, read once.
+    const existingByExternalId = new Map();
+    for (let from = 0; ; from += 1000) {
+      const { data: rows, error: readErr } = await supabaseAdmin
+        .from('integration_product_map')
+        .select('external_product_id, dapper_product_id, products(status, stock)')
+        .eq('integration_id', integrationId)
+        .order('id')
+        .range(from, from + 999);
+      if (readErr) throw new Error(`Could not read existing mappings: ${readErr.message}`);
+      if (!rows || rows.length === 0) break;
+      for (const r of rows) existingByExternalId.set(r.external_product_id, r);
+    }
+
+    const { importSyncedProduct } = require('./integrationProducts');
+    const seen = new Set();
+    for (let i = 0; i < products.length; i++) {
+      for (const l of products[i].listings) {
+        seen.add(l.externalProductId);
+        try {
+          // Shopify is the source of truth for what can be bought: sizes and
+          // per-size stock are rewritten on every sync, so a stale local
+          // variant_stock can never outrank the store's real numbers. Synced
+          // listings never use `colors` (one listing per colour).
+          const variantFields = {
+            stock: l.stock,
+            sizes: l.sizes,
+            colors: [],
+            size_inventory: l.sizeInventory,
+            variant_stock: l.variantStock,
+            updated_at: new Date().toISOString(),
+          };
+
+          const existing = existingByExternalId.get(l.externalProductId);
+          if (existing && !existing.dapper_product_id) {
+            // The mapping outlived its product (hard-deleted in the admin
+            // panel): that removal was deliberate, so leave it removed.
+            tally.deletedByAdmin++;
+            continue;
+          }
+
+          if (existing) {
+            // Only ever move a listing between active and out_of_stock; one
+            // the owner removed ('inactive') or drafted stays as they left it.
+            const { error: updErr } = await supabaseAdmin
+              .from('products').update(variantFields).eq('id', existing.dapper_product_id);
+            if (updErr) throw new Error(updErr.message);
+            const status = existing.products && existing.products.status;
+            const wanted = l.stock > 0 ? 'active' : 'out_of_stock';
+            if ((status === 'active' || status === 'out_of_stock') && status !== wanted) {
+              // Filtered on the row's CURRENT status, so a listing the owner
+              // removed while this sync was running is left alone.
+              const { error: statusErr } = await supabaseAdmin
+                .from('products').update({ status: wanted })
+                .eq('id', existing.dapper_product_id)
+                .in('status', ['active', 'out_of_stock']);
+              if (statusErr) throw new Error(statusErr.message);
+            }
+            const { error: mapErr } = await supabaseAdmin
+              .from('integration_product_map')
+              .update({
+                variant_map: l.variantMap,
+                external_variant_id: l.externalVariantId || null,
+                last_stock_sync: new Date().toISOString(),
+              })
+              .eq('integration_id', integrationId)
+              .eq('external_product_id', l.externalProductId);
+            if (mapErr) throw new Error(mapErr.message);
+            skipped++;
+            continue;
+          }
+
+          // Not listed yet. A colour (or product) with nothing to sell is not
+          // worth a listing; it is imported by a later sync once it has stock.
+          if (l.stock <= 0) { tally.soldOutNotListed++; continue; }
+
+          // Adopt a matching manual product if one exists (by SKU/name), else
+          // insert. Prevents duplicate listings.
+          const { productId, adopted } = await importSyncedProduct({
+            boutiqueId: boutique_id,
+            integrationId,
+            source: 'shopify',
+            externalProductId: l.externalProductId,
+            externalVariantId: l.externalVariantId,
+            variantMap: l.variantMap,
+            sku: l.sku,
+            stock: l.stock,
+            fields: {
+              ...l.fields,
+              category: categories[i],
+              sizes: l.sizes,
+              colors: [],
+              size_inventory: l.sizeInventory,
+              variant_stock: l.variantStock,
+            },
+          });
+          if (adopted) {
+            // An adopted manual listing keeps its curated name, price and
+            // photos, but from here on its stock comes from Shopify — so its
+            // sizes and per-size stock must follow Shopify's variants too.
+            const { error: adoptErr } = await supabaseAdmin
+              .from('products').update(variantFields).eq('id', productId);
+            if (adoptErr) throw new Error(adoptErr.message);
+            skipped++;
+          } else {
+            imported++;
+          }
+        } catch (e) {
+          console.error('[Shopify sync] Listing error:', l.externalProductId, e.message);
+          errors++;
+        }
+      }
+    }
+
+    // Retire listings this run did not produce: the product was unpublished or
+    // deleted in Shopify, a colour was removed, or its photo was unassigned.
+    // They are marked sold out (hidden from browsing, not orderable) rather
+    // than deleted, and come back on a later sync if Shopify lists them again.
+    // Only after a complete catalog read that found something — a failed or
+    // empty read must never blank a store.
+    if (catalog.length > 0) {
+      const toRetire = [];
+      let liveMapped = 0;
+      for (const [externalId, row] of existingByExternalId) {
+        if (!row.dapper_product_id) continue;
+        const status = row.products && row.products.status;
+        const stock = row.products ? Number(row.products.stock) || 0 : 0;
+        if (status === 'active') liveMapped++;
+        if (seen.has(externalId)) continue;
+        if (unmappedProductIds.has(String(externalId).split('::')[0])) continue; // mapping failed, not gone
+        if (status !== 'active' && status !== 'out_of_stock') continue;
+        if (status === 'out_of_stock' && stock === 0) continue; // already retired
+        toRetire.push({ externalId, id: row.dapper_product_id, live: status === 'active' });
+      }
+      // A store does not lose a third of its live listings between two syncs.
+      // If this run says it did, something is wrong with the read or the
+      // mapping: leave every listing as it is and say so on the row.
+      const liveToRetire = toRetire.filter((r) => r.live).length;
+      if (liveToRetire > 5 && liveToRetire > liveMapped * 0.3) {
+        tally.retireHeldBack = toRetire.length;
+        console.error(`[Shopify sync] ${shop_domain}: ${liveToRetire} of ${liveMapped} live listings were not in this catalog read — NOT retiring them`);
+      } else {
+        for (const r of toRetire) {
+          const { error: retireErr } = await supabaseAdmin
+            .from('products')
+            .update({
+              stock: 0, sizes: [], size_inventory: null, variant_stock: null,
+              status: 'out_of_stock', updated_at: new Date().toISOString(),
+            })
+            .eq('id', r.id)
+            .in('status', ['active', 'out_of_stock']);
+          if (retireErr) { console.error('[Shopify sync] Retire error:', r.externalId, retireErr.message); errors++; }
+          else tally.retired++;
+        }
+      }
+    }
+    console.log(`[Shopify sync] ${shop_domain}: ${imported} listed, ${skipped} updated, ${errors} errors; `
+      + `${tally.soldOutNotListed} sold out (not listed), ${tally.colorsWithoutPhoto} colours without a photo (not listed), `
+      + `${tally.retired} retired, ${tally.deletedByAdmin} previously deleted by an admin`);
   } catch (e) {
     // A failed fetch must be LOUD: record it on the row (admin-visible, with
     // partial tallies so a half-populated catalog is explained) and rethrow —
@@ -334,12 +409,17 @@ async function _syncProducts(integrationId) {
     .update({
       last_synced_at: new Date().toISOString(),
       product_count: imported + skipped,
-      sync_error: errors > 0 ? `${errors} products failed to sync` : null,
+      sync_error: [
+        errors > 0 ? `${errors} products failed to sync` : null,
+        tally.retireHeldBack > 0
+          ? `${tally.retireHeldBack} listings were missing from Shopify's catalog and were left unchanged — check the store`
+          : null,
+      ].filter(Boolean).join('; ') || null,
       status: 'connected',
     })
     .eq('id', integrationId);
 
-  return { imported, skipped, errors };
+  return { imported, skipped, errors, ...tally };
 }
 
 /**
@@ -358,7 +438,7 @@ async function getLiveStock(dapperProductId) {
   const { shop_domain } = mapping.boutique_integrations;
   const access_token = require('../utils/tokenCrypto').decrypt(mapping.boutique_integrations.access_token);
   const result = await shopifyGet(shop_domain, access_token,
-    `/products/${mapping.external_product_id}.json?fields=id,variants`);
+    `/products/${String(mapping.external_product_id).split('::')[0]}.json?fields=id,variants`);
 
   const totalStock = (result.product?.variants || [])
     .reduce((s, v) => s + (parseInt(v.inventory_quantity || 0)), 0);
@@ -376,15 +456,18 @@ async function getLiveStock(dapperProductId) {
  * Decrement stock in Shopify when an order is placed.
  * Called from orderService after successful payment.
  */
-async function decrementStock(dapperProductId, quantity = 1, size = null) {
+async function decrementStock(dapperProductId, quantity = 1, size = null, color = null) {
   const { data: mapping } = await supabaseAdmin
     .from('integration_product_map')
     .select('external_variant_id, variant_map, integration_id, boutique_integrations(shop_domain, access_token)')
     .eq('dapper_product_id', dapperProductId)
     .single();
 
-  // Target the variant for the ordered size; fall back to the stored first variant.
-  const variantId = (size && mapping?.variant_map && mapping.variant_map[size]) || mapping?.external_variant_id;
+  // Target the exact variant for the ordered size + colour (variant_map uses the
+  // same "<size> / <colour>" keys as variant_stock); a product with a single
+  // variant has no map and uses the stored first variant.
+  const key = resolveVariantKey(mapping?.variant_map, size, color);
+  const variantId = (key && mapping.variant_map[key]) || mapping?.external_variant_id;
   if (!variantId) return;
 
   const { shop_domain } = mapping.boutique_integrations;

@@ -77,6 +77,57 @@ router.post(
 );
 
 /**
+ * GET /api/v1/integrations/shopify/install
+ * The App URL of every per-store Shopify app. When a merchant opens the custom
+ * install link and clicks Install, Shopify sends them HERE (with shop, hmac and
+ * timestamp) — not to the OAuth callback. This hop verifies the request really
+ * came from Shopify for a store we have mapped, then forwards the merchant to
+ * that store's authorization page, which ends at /shopify/callback.
+ *
+ * No DapperDriver login is involved: SHOPIFY_APPS binds the store to its
+ * boutique, and the request is authenticated by the app's own secret.
+ */
+router.get(
+  '/shopify/install',
+  asyncHandler(async (req, res) => {
+    const shop = String(req.query.shop || '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9.-]*\.myshopify\.com$/.test(shop)) {
+      return res.status(400).send('Missing or invalid shop');
+    }
+    const app = getAppForShop(shop);
+    if (!app.perStore || !app.clientId || !app.clientSecret || !app.boutiqueId) {
+      return res.status(403).send('Shopify connection is not set up for this store — contact DapperDriver support.');
+    }
+    if (!req.query.hmac || !verifyShopifyHmac(req.query, app.clientSecret)) {
+      return res.status(400).send('Invalid request signature');
+    }
+    res.redirect(shopify.buildInstallUrl(shop, app.boutiqueId, { via: 'install_link' }));
+  })
+);
+
+// Shown in the merchant's browser after an install that started from Shopify's
+// install link (there is no app to deep-link back into).
+function connectedPage(shop) {
+  const safeShop = String(shop).replace(/[^a-z0-9.-]/gi, '');
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Shopify connected · DapperDriver</title>
+<style>
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif;background:#F5F7FC;color:#0C1A2E;display:flex;min-height:100vh;align-items:center;justify-content:center}
+  main{max-width:440px;margin:24px;padding:36px 32px;background:#fff;border:1.5px solid #D0E4FF;border-radius:14px;text-align:center}
+  h1{font-size:22px;margin:0 0 12px}
+  p{font-size:15px;line-height:1.5;margin:0 0 10px;color:#33415c}
+  .shop{font-family:ui-monospace,Menlo,monospace;font-size:13px;color:#1E66CA}
+</style></head>
+<body><main>
+  <h1>Your Shopify store is connected</h1>
+  <p class="shop">${safeShop}</p>
+  <p>DapperDriver is importing your products now. This usually takes a few minutes.</p>
+  <p>You can close this tab. Your products will appear in the DapperDriver app under your boutique.</p>
+</main></body></html>`;
+}
+
+/**
  * GET /api/v1/integrations/shopify/callback
  * Shopify redirects here after the boutique owner grants access.
  * Exchanges code → token, saves integration, triggers initial sync.
@@ -202,7 +253,12 @@ router.get(
       .then(r => console.log(`[Shopify] Initial sync for ${shop}:`, r))
       .catch(e => console.error('[Shopify] Initial sync error:', e.message));
 
-    // Redirect back to boutique portal
+    // An install that began from Shopify's install link happens in a browser,
+    // usually on a computer: show a confirmation page. Only a connect started
+    // inside the app is sent back to the app.
+    if (!statePayload || statePayload.via === 'install_link') {
+      return res.status(200).type('html').send(connectedPage(shop));
+    }
     res.redirect(`${process.env.APP_DEEP_LINK || 'dapperdriver://'}boutique/integrations?platform=shopify&status=connected`);
   })
 );
