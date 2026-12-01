@@ -702,7 +702,8 @@ router.get(
 
     if (error) throw new Error(error.message);
     const { withPublicBanner } = require('../utils/boutiqueBanner');
-    res.json({ data: data.map((f) => f.boutiques).filter(Boolean).map(withPublicBanner) });
+    const { addProductCategories } = require('../services/boutiqueCategoryTags');
+    res.json({ data: await addProductCategories(data.map((f) => f.boutiques).filter(Boolean).map(withPublicBanner)) });
   })
 );
 

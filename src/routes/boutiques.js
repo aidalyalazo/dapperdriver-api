@@ -79,7 +79,11 @@ router.get(
     if (error) throw new Error(error.message);
     // Never hand the app a banner value it cannot load as an image (see utils/boutiqueBanner).
     const { withPublicBanner } = require('../utils/boutiqueBanner');
-    res.json({ data: (data || []).map(withPublicBanner), total: count, page: parseInt(page), limit: parseInt(limit) });
+    // Add what each boutique actually sells to its tags so the app's category chips find it
+    // (see services/boutiqueCategoryTags). Response-only; nothing is stored.
+    const { addProductCategories } = require('../services/boutiqueCategoryTags');
+    const rows = await addProductCategories((data || []).map(withPublicBanner));
+    res.json({ data: rows, total: count, page: parseInt(page), limit: parseInt(limit) });
   })
 );
 
