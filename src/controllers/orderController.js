@@ -52,6 +52,10 @@ const createOrderValidation = [
   body('tip').optional().isFloat({ min: 0, max: 200 })
     .withMessage('tip must be between 0 and 200'),
   body('promo_code').optional().isString().isLength({ max: 50 }),
+  // Sent by app builds that can handle a PRICE_CHANGED answer (1.0.2+).
+  // Strict: only a real JSON true/false. A string "true" would pass a loose
+  // check and then silently NOT enable the guard (`=== true` below).
+  body('price_check').optional().isBoolean({ strict: true }).withMessage('price_check must be true or false'),
 ];
 
 // ── Controllers ───────────────────────────────────────────────────────────
@@ -92,6 +96,7 @@ const createOrder = [
         // Double-tap guard: client sends a per-checkout key (header or body)
         idempotencyKey:
           req.get('Idempotency-Key') || req.body.idempotency_key || null,
+        priceCheck: req.body.price_check === true,
       });
     } catch (orderErr) {
       // 409 = inventory hold failed (Decision A) or insufficient stock.
@@ -101,6 +106,8 @@ const createOrder = [
           error: orderErr.message || 'One or more items are no longer available',
           code: orderErr.code || undefined,
           unavailable_product_ids: orderErr.unavailableProductIds || [],
+          // PRICE_CHANGED: [{ product_id, name, old_price, new_price }]
+          changed_items: orderErr.changedItems || undefined,
         });
       }
       // Size-required (422) should surface its message too, not a generic 500.

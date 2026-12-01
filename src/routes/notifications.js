@@ -96,13 +96,30 @@ router.put(
       role === 'driver'   ? 'drivers'   :
       'shoppers';
 
+    // A device token belongs to ONE account at a time. A phone that was signed
+    // in as someone else (a shopper, then the boutique, then the driver) must
+    // stop receiving the earlier account's alerts, so the token is cleared
+    // from every other account's row first. Best effort — it never blocks the
+    // registration itself.
+    await Promise.allSettled(['shoppers', 'boutiques', 'drivers'].map((t) =>
+      Promise.resolve(
+        supabaseAdmin.from(t).update({ fcm_token: null })
+          .eq('fcm_token', fcm_token).neq('user_id', req.userId)
+      )));
+
     // All three role tables link to auth via user_id (id is the row uuid).
-    const { error } = await supabaseAdmin
+    const { data: saved, error } = await supabaseAdmin
       .from(table)
       .update({ fcm_token })
-      .eq('user_id', req.userId);
+      .eq('user_id', req.userId)
+      .select('user_id');
 
     if (error) throw new Error(error.message);
+    // An update that matched no row saved nothing — say so instead of
+    // answering "updated".
+    if (!saved || saved.length === 0) {
+      return res.status(404).json({ error: `No ${table} profile found for this account — token not saved.` });
+    }
     res.json({ message: 'FCM token updated.' });
   })
 );
@@ -120,8 +137,17 @@ router.delete(
       role === 'driver'   ? 'drivers'   :
       'shoppers';
 
-    await supabaseAdmin.from(table).update({ fcm_token: null }).eq('user_id', req.userId);
-    res.json({ message: 'FCM token removed.' });
+    // An account has ONE token slot, and the same account can be signed in on
+    // two phones. Signing out on one phone must not silence the other, so when
+    // the app says which device is signing out (1.0.2+ sends its token) only
+    // that device's token is removed. Without one, the old behaviour applies.
+    const deviceToken = (req.body && req.body.fcm_token) || req.query.fcm_token || null;
+    let q = supabaseAdmin.from(table).update({ fcm_token: null }).eq('user_id', req.userId);
+    if (deviceToken) q = q.eq('fcm_token', String(deviceToken));
+    const { data: cleared, error } = await q.select('user_id');
+
+    if (error) throw new Error(error.message);
+    res.json({ message: 'FCM token removed.', removed: (cleared || []).length });
   })
 );
 

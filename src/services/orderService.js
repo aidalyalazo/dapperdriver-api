@@ -251,6 +251,7 @@ async function createOrder({
   deliverySpeed = 'standard',
   tip = 0,
   idempotencyKey = null,
+  priceCheck = false,
 }) {
   const productIds = items.map((i) => i.product_id);
   const cityName = deliveryAddress?.city;
@@ -521,6 +522,13 @@ async function createOrder({
       new Error('One or more items are unavailable from this boutique.'),
       { status: 422, code: 'INVALID_ITEMS', unavailableProductIds: missing.map((i) => i.product_id) }
     );
+  }
+  // Price-changed guard (opt-in by the app; see utils/priceCheck). Runs before
+  // anything is reserved, inserted or charged.
+  if (priceCheck) {
+    const { findPriceChanges, priceChangedError } = require('../utils/priceCheck');
+    const changed = findPriceChanges(items, trustedProductsMap);
+    if (changed.length) throw priceChangedError(changed);
   }
   const validatedItems = items.map((i) => ({
     ...i,

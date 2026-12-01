@@ -1566,7 +1566,7 @@ router.post(
   validate,
   asyncHandler(async (req, res) => {
     const { title, body: msgBody, target, data: extraData } = req.body;
-    const { sendOrderNotification } = require('../services/fcmService');
+    const { sendMulticast } = require('../services/fcmService');
 
     // Collect FCM tokens by target role (tokens live in <role>.fcm_token,
     // registered via POST /notifications/register-token)
@@ -1591,8 +1591,11 @@ router.post(
     let sent = 0;
     for (const token of tokens) {
       try {
-        await sendOrderNotification(token, title, msgBody, extraData || {});
-        sent++;
+        // sendMulticast takes ONE object. This used to be called with four
+        // positional arguments, so nothing was ever sent while `sent` still
+        // counted every token as delivered.
+        const resp = await sendMulticast({ tokens: [token], title, body: msgBody, data: extraData || {} });
+        if (resp && resp.successCount > 0) sent++;
       } catch (e) {
         console.warn('[ADMIN BROADCAST] FCM send failed for token:', token.slice(0, 20), e.message);
       }
