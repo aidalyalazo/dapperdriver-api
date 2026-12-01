@@ -77,7 +77,9 @@ router.get(
 
     const { data, error, count } = await q;
     if (error) throw new Error(error.message);
-    res.json({ data, total: count, page: parseInt(page), limit: parseInt(limit) });
+    // Never hand the app a banner value it cannot load as an image (see utils/boutiqueBanner).
+    const { withPublicBanner } = require('../utils/boutiqueBanner');
+    res.json({ data: (data || []).map(withPublicBanner), total: count, page: parseInt(page), limit: parseInt(limit) });
   })
 );
 

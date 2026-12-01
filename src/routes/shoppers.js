@@ -701,7 +701,8 @@ router.get(
       .order('created_at', { ascending: false });
 
     if (error) throw new Error(error.message);
-    res.json({ data: data.map((f) => f.boutiques).filter(Boolean) });
+    const { withPublicBanner } = require('../utils/boutiqueBanner');
+    res.json({ data: data.map((f) => f.boutiques).filter(Boolean).map(withPublicBanner) });
   })
 );
 
