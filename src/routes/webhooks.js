@@ -252,10 +252,14 @@ router.post(
           const pi = event.data.object;
           const orderId = pi.metadata?.order_id;
           if (!orderId) break;
+          // Leave 'refund_pending' alone: that marks an order the timeout job
+          // still has to finish (mark refunded + give its stock back). Stamping
+          // 'cancelled' over it would hide the order from that job.
           await Promise.resolve(supabaseAdmin
             .from('orders')
             .update({ payment_status: 'cancelled' })
-            .eq('id', orderId))
+            .eq('id', orderId)
+            .neq('payment_status', 'refund_pending'))
             .catch(() => {});
           // Cancel the order itself if it's still open — this also restores the
           // inventory that was decremented at order creation (fn_restore_order_stock

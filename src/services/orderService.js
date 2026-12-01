@@ -948,11 +948,48 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
   if (newStatus === 'driver_assigned' && driverId) {
     updateQuery = updateQuery.eq('status', 'ready_for_pickup').is('driver_id', null);
   }
-  const { data: updated, error: updateErr } = await updateQuery.select().maybeSingle();
+  // A cancel must take effect exactly once: stock is given back and the payment
+  // hold released right after this write, and two cancels can arrive together
+  // (the shopper's cancel voids the payment, and Stripe's "payment cancelled"
+  // webhook then cancels the order too). Without this guard both passed the
+  // transition check on the status they had read and both restored stock —
+  // found Dec 1 2026 by a live test: 20 → 19 on order, 21 after cancel. Only
+  // the caller that actually moves the order out of the status it read goes on.
+  if (newStatus === 'cancelled') {
+    updateQuery = updateQuery.eq('status', order.status);
+  }
+  let { data: updated, error: updateErr } = await updateQuery.select().maybeSingle();
 
   if (updateErr) throw Object.assign(new Error(updateErr.message), { status: 400 });
+  if (!updated && newStatus === 'cancelled') {
+    // The guarded cancel matched nothing: the order's status moved after we read it.
+    const { data: current, error: rereadErr } = await supabaseAdmin
+      .from('orders').select('*').eq('id', orderId).maybeSingle();
+    if (rereadErr) {
+      throw Object.assign(new Error('Could not confirm the cancellation. Please try again.'), { status: 503 });
+    }
+    if (!current) throw Object.assign(new Error('Order not found'), { status: 404 });
+    // Someone else cancelled it a moment ago: that caller did the stock,
+    // payment and notification work. Nothing left to do.
+    if (current.status === 'cancelled') return current;
+    // Finished in the meantime: a completed delivery is never turned into a cancel here.
+    if (['delivered', 'completed'].includes(current.status)) {
+      throw Object.assign(new Error('This order was completed before it could be cancelled.'), { status: 409 });
+    }
+    // It advanced instead (e.g. confirmed → preparing). The caller may already
+    // have voided the payment, so the cancel still has to win — as it always
+    // did — but only once: guard again on the status it has NOW.
+    ({ data: updated, error: updateErr } = await supabaseAdmin.from('orders')
+      .update(updatePayload).eq('id', orderId).eq('status', current.status).select().maybeSingle());
+    if (updateErr) throw Object.assign(new Error(updateErr.message), { status: 400 });
+    if (!updated) {
+      const { data: again } = await supabaseAdmin.from('orders').select('*').eq('id', orderId).maybeSingle();
+      if (again && again.status === 'cancelled') return again;
+      throw Object.assign(new Error('This order changed while it was being cancelled. Please try again.'), { status: 409 });
+    }
+  }
   if (!updated) {
-    // No row matched the CAS guard → another driver already took it.
+    // No row matched the guard → another driver already took it.
     if (newStatus === 'driver_assigned' && driverId) {
       throw Object.assign(new Error('This order was just assigned to another driver'), { status: 409 });
     }
