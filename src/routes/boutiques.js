@@ -54,11 +54,17 @@ router.get(
       const safe = String(search).replace(/[^a-zA-Z0-9 &'\-]/g, '').trim();
       if (safe) {
         const capitalized = safe.charAt(0).toUpperCase() + safe.slice(1).toLowerCase();
+        // Also match boutiques that SELL the searched category even if they never
+        // tagged themselves with it (the app's category chips run this search).
+        // Ids are UUID-checked in the service before being placed in the filter.
+        const { boutiqueIdsSellingCategory } = require('../services/boutiqueCategoryTags');
+        const sellerIds = await boutiqueIdsSellingCategory(safe);
         q = q.or(
           `name.ilike.%${safe}%,description.ilike.%${safe}%,` +
           `primary_category.ilike.%${safe}%,` +
           `category_tags.cs.{${capitalized}},` +
-          `style_tags.cs.{${capitalized}}`
+          `style_tags.cs.{${capitalized}}` +
+          (sellerIds.length ? `,id.in.(${sellerIds.join(',')})` : '')
         );
       }
     }

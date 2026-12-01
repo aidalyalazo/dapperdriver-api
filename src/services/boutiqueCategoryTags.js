@@ -88,4 +88,25 @@ async function addProductCategories(boutiques) {
   return map ? boutiques.map((b) => withProductCategories(b, map)) : boutiques;
 }
 
-module.exports = { addProductCategories, withProductCategories, buildCategoryMap, getProductCategoryMap, titleCase };
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Pure: ids of boutiques with a product category containing `term` (case-insensitive, 3+ letters). */
+function idsSellingCategory(map, term) {
+  const q = String(term || '').trim().toLowerCase();
+  if (!map || q.length < 3) return [];
+  const ids = [];
+  for (const [id, labels] of map) {
+    if (UUID.test(id) && labels.some((l) => l.toLowerCase().includes(q))) ids.push(id);
+  }
+  return ids;
+}
+
+/**
+ * Boutiques that sell something in the category a shopper searched for (the
+ * Home chips open a search for the chip's word). Never throws; [] when unknown.
+ */
+async function boutiqueIdsSellingCategory(term) {
+  return idsSellingCategory(await getProductCategoryMap(), term);
+}
+
+module.exports = { addProductCategories, withProductCategories, buildCategoryMap, getProductCategoryMap, titleCase, idsSellingCategory, boutiqueIdsSellingCategory };
