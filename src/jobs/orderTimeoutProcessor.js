@@ -93,6 +93,9 @@ async function processTimedOutRefunds() {
         if (!updErr && restoreStock) {
           await supabaseAdmin.rpc('fn_restore_order_stock', { p_order_id: order.id })
             .then(() => {}, (e) => console.warn(`[TIMEOUT PROCESSOR] stock restore failed for ${order.id}:`, e?.message));
+          // Same give-back in the boutique's own store (at most once per line).
+          await require('../services/integrationStockSync').queueRestores(order.id)
+            .then(() => {}, (e) => console.warn(`[TIMEOUT PROCESSOR] store stock give-back failed for ${order.id}:`, e?.message));
         }
 
         // Reason-aware message — this processor handles boutique-timeout, no-driver,

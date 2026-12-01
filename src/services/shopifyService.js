@@ -72,7 +72,11 @@ async function exchangeToken(shopDomain, code) {
 
 // ── Shopify REST helpers ───────────────────────────────────────────────────────
 
-function shopifyRequestRaw(shopDomain, accessToken, path, method = 'GET', body = null) {
+// No Shopify call may wait forever: a stalled connection would otherwise hold
+// a sync (and the scheduled re-sync behind it) open until the server restarts.
+const REQUEST_TIMEOUT_MS = 30000;
+
+function shopifyRequestRaw(shopDomain, accessToken, path, method = 'GET', body = null, timeoutMs = 0) {
   return new Promise((resolve, reject) => {
     const bodyStr = body == null ? null : JSON.stringify(body);
     const options = {
@@ -91,6 +95,13 @@ function shopifyRequestRaw(shopDomain, accessToken, path, method = 'GET', body =
       res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, raw: data }));
     });
     req.on('error', reject);
+    if (timeoutMs > 0) {
+      // A request that never answers must not hang its caller forever. The
+      // error is marked so callers can tell "no answer" from "Shopify said no".
+      req.setTimeout(timeoutMs, () => {
+        req.destroy(Object.assign(new Error(`Shopify ${method} ${path} timed out after ${timeoutMs} ms`), { noResponse: true }));
+      });
+    }
     if (bodyStr) req.write(bodyStr);
     req.end();
   });
@@ -102,7 +113,7 @@ function shopifyRequestRaw(shopDomain, accessToken, path, method = 'GET', body =
  * result (that is how the page-pagination 400 silently synced zero products).
  */
 async function shopifyGetWithLink(shopDomain, accessToken, path) {
-  const { status, headers, raw } = await shopifyRequestRaw(shopDomain, accessToken, path);
+  const { status, headers, raw } = await shopifyRequestRaw(shopDomain, accessToken, path, 'GET', null, REQUEST_TIMEOUT_MS);
   if (status < 200 || status >= 300) {
     throw new Error(`Shopify GET ${path} failed: HTTP ${status} ${String(raw).slice(0, 300)}`);
   }
@@ -114,7 +125,7 @@ async function shopifyGetWithLink(shopDomain, accessToken, path) {
 
 /** POST (JSON body), rejecting on non-2xx. */
 async function shopifyPost(shopDomain, accessToken, path, body) {
-  const { status, raw } = await shopifyRequestRaw(shopDomain, accessToken, path, 'POST', body);
+  const { status, raw } = await shopifyRequestRaw(shopDomain, accessToken, path, 'POST', body, REQUEST_TIMEOUT_MS);
   if (status < 200 || status >= 300) {
     throw new Error(`Shopify POST ${path} failed: HTTP ${status} ${String(raw).slice(0, 300)}`);
   }
@@ -193,6 +204,7 @@ async function _syncProducts(integrationId) {
     // cursors carry them). Categories are assigned per STORE, so every product
     // has to be seen before any is written.
     const catalog = [];
+    const readStartedAt = new Date();
     let path = '/products.json?limit=250&published_status=published';
     let pages = 0;
     while (path) {
@@ -229,7 +241,7 @@ async function _syncProducts(integrationId) {
     for (let from = 0; ; from += 1000) {
       const { data: rows, error: readErr } = await supabaseAdmin
         .from('integration_product_map')
-        .select('external_product_id, dapper_product_id, products(status, stock)')
+        .select('external_product_id, dapper_product_id, products(status, stock, variant_stock)')
         .eq('integration_id', integrationId)
         .order('id')
         .range(from, from + 999);
@@ -237,6 +249,25 @@ async function _syncProducts(integrationId) {
       if (!rows || rows.length === 0) break;
       for (const r of rows) existingByExternalId.set(r.external_product_id, r);
     }
+
+    // DapperDriver sales the store's numbers may not include yet (queued,
+    // failed or only just applied stock reductions). They are taken off what we
+    // save, so a re-sync never hands back a unit an order already sold.
+    const stockSync = require('./integrationStockSync');
+    // If that ledger cannot be read (migration 039 not run, or a database
+    // hiccup) we do not know what has been sold, so this run may only LOWER an
+    // existing listing's stock, never raise it.
+    let ledgerReadable = true;
+    const loadUnconfirmed = async () => {
+      try { return await stockSync.unconfirmedByProduct(integrationId, readStartedAt); }
+      catch (e) {
+        ledgerReadable = false;
+        console.warn('[Shopify sync] sales ledger unreadable — stock will not be raised this run:', e.message);
+        return new Map();
+      }
+    };
+    const unconfirmed = await loadUnconfirmed();
+    const listingByProductId = new Map();
 
     const { importSyncedProduct } = require('./integrationProducts');
     const seen = new Set();
@@ -248,15 +279,6 @@ async function _syncProducts(integrationId) {
           // per-size stock are rewritten on every sync, so a stale local
           // variant_stock can never outrank the store's real numbers. Synced
           // listings never use `colors` (one listing per colour).
-          const variantFields = {
-            stock: l.stock,
-            sizes: l.sizes,
-            colors: [],
-            size_inventory: l.sizeInventory,
-            variant_stock: l.variantStock,
-            updated_at: new Date().toISOString(),
-          };
-
           const existing = existingByExternalId.get(l.externalProductId);
           if (existing && !existing.dapper_product_id) {
             // The mapping outlived its product (hard-deleted in the admin
@@ -265,6 +287,24 @@ async function _syncProducts(integrationId) {
             continue;
           }
 
+          // What we save for an existing listing = the store's numbers minus
+          // DapperDriver sales the store has not confirmed yet.
+          const held = existing ? unconfirmed.get(existing.dapper_product_id) : null;
+          let eff = held ? stockSync.subtractUnconfirmed(l, held) : l;
+          if (existing && !ledgerReadable) {
+            eff = stockSync.capToCurrent(l, existing.products);
+            tally.stockNotRaised = true;
+          }
+          if (existing) listingByProductId.set(existing.dapper_product_id, l);
+          const variantFields = {
+            stock: eff.stock,
+            sizes: eff.sizes,
+            colors: [],
+            size_inventory: eff.sizeInventory,
+            variant_stock: eff.variantStock,
+            updated_at: new Date().toISOString(),
+          };
+
           if (existing) {
             // Only ever move a listing between active and out_of_stock; one
             // the owner removed ('inactive') or drafted stays as they left it.
@@ -272,7 +312,7 @@ async function _syncProducts(integrationId) {
               .from('products').update(variantFields).eq('id', existing.dapper_product_id);
             if (updErr) throw new Error(updErr.message);
             const status = existing.products && existing.products.status;
-            const wanted = l.stock > 0 ? 'active' : 'out_of_stock';
+            const wanted = eff.stock > 0 ? 'active' : 'out_of_stock';
             if ((status === 'active' || status === 'out_of_stock') && status !== wanted) {
               // Filtered on the row's CURRENT status, so a listing the owner
               // removed while this sync was running is left alone.
@@ -336,6 +376,29 @@ async function _syncProducts(integrationId) {
           errors++;
         }
       }
+    }
+
+    // Second look: an order placed while the loop above was writing would have
+    // had its stock reduction overwritten by this run's (older) numbers. Re-read
+    // the unconfirmed changes and re-save just the listings whose total moved.
+    try {
+      const latest = ledgerReadable ? await loadUnconfirmed() : new Map();
+      const units = (m) => { let n = 0; if (m) for (const q of m.values()) n += q; return n; };
+      for (const [productId, held] of latest) {
+        if (units(held) === units(unconfirmed.get(productId))) continue;
+        const l = listingByProductId.get(productId);
+        if (!l) continue;
+        const eff = stockSync.subtractUnconfirmed(l, held);
+        const { error: lateErr } = await supabaseAdmin.from('products').update({
+          stock: eff.stock, sizes: eff.sizes, size_inventory: eff.sizeInventory,
+          variant_stock: eff.variantStock, updated_at: new Date().toISOString(),
+        }).eq('id', productId);
+        if (lateErr) { console.error('[Shopify sync] late stock correction failed:', productId, lateErr.message); continue; }
+        await supabaseAdmin.from('products').update({ status: eff.stock > 0 ? 'active' : 'out_of_stock' })
+          .eq('id', productId).in('status', ['active', 'out_of_stock']);
+      }
+    } catch (e) {
+      console.warn('[Shopify sync] late stock correction skipped:', e.message);
     }
 
     // Retire listings this run did not produce: the product was unpublished or
@@ -414,6 +477,9 @@ async function _syncProducts(integrationId) {
         tally.retireHeldBack > 0
           ? `${tally.retireHeldBack} listings were missing from Shopify's catalog and were left unchanged — check the store`
           : null,
+        tally.stockNotRaised
+          ? 'the sales ledger could not be read, so stock increases were not applied this run'
+          : null,
       ].filter(Boolean).join('; ') || null,
       status: 'connected',
     })
@@ -453,58 +519,145 @@ async function getLiveStock(dapperProductId) {
 }
 
 /**
- * Decrement stock in Shopify when an order is placed.
- * Called from orderService after successful payment.
+ * Change a product's stock in Shopify by `delta` units (negative = sold,
+ * positive = given back) for the ordered size/colour.
+ *
+ * Returns { applied: true, ref } on success, where `ref` records the exact
+ * place the change landed (location + inventory item) so a later restore can
+ * go back to the same place via `opts.ref`. Returns { applied: false, reason }
+ * when Shopify has nothing to adjust (unmapped product, untracked inventory).
+ *
+ * Shopify's adjust call is not repeat-safe. If it gets no answer (timeout or
+ * dropped connection) we re-read the level and compare it with what we read
+ * just before: moved by exactly `delta` → it did land; unchanged → it did not
+ * (thrown as retryable); anything else → thrown with `ambiguous: true`, and
+ * the caller must NOT retry blindly.
  */
-async function decrementStock(dapperProductId, quantity = 1, size = null, color = null) {
-  const { data: mapping } = await supabaseAdmin
+async function adjustStock(dapperProductId, delta, size = null, color = null, opts = {}) {
+  const amount = Math.trunc(Number(delta));
+  if (!amount) return { applied: false, reason: 'zero adjustment' };
+  const retryable = (msg, extra = {}) => Object.assign(new Error(msg), { retryable: true, ...extra });
+
+  const { data: mapping, error: mapErr } = await supabaseAdmin
     .from('integration_product_map')
     .select('external_variant_id, variant_map, integration_id, boutique_integrations(shop_domain, access_token)')
     .eq('dapper_product_id', dapperProductId)
-    .single();
-
-  // Target the exact variant for the ordered size + colour (variant_map uses the
-  // same "<size> / <colour>" keys as variant_stock); a product with a single
-  // variant has no map and uses the stored first variant.
-  const key = resolveVariantKey(mapping?.variant_map, size, color);
-  const variantId = (key && mapping.variant_map[key]) || mapping?.external_variant_id;
-  if (!variantId) return;
+    .maybeSingle();
+  // A failed read is NOT "this product has no store": retry, never drop the change.
+  if (mapErr) throw retryable(`could not read the store link for product ${dapperProductId}: ${mapErr.message}`);
+  if (!mapping || !mapping.boutique_integrations) return { applied: false, reason: 'product is not linked to a Shopify store' };
 
   const { shop_domain } = mapping.boutique_integrations;
   const access_token = require('../utils/tokenCrypto').decrypt(mapping.boutique_integrations.access_token);
+  const TIMEOUT = 15000;
+  const get = async (path) => {
+    let res;
+    try { res = await shopifyRequestRaw(shop_domain, access_token, path, 'GET', null, TIMEOUT); }
+    catch (e) { throw retryable(`Shopify GET ${path} got no answer: ${e.message}`); }
+    if (res.status < 200 || res.status >= 300) throw retryable(`Shopify GET ${path} failed: HTTP ${res.status} ${String(res.raw).slice(0, 300)}`);
+    try { return JSON.parse(res.raw); } catch { throw retryable(`Shopify GET ${path}: invalid JSON response`); }
+  };
 
-  // Get current inventory item ID
-  const variantResult = await shopifyGet(shop_domain, access_token,
-    `/variants/${variantId}.json?fields=id,inventory_item_id,inventory_quantity`);
+  let inventoryItemId = (opts.ref && opts.ref.inventory_item_id) || (opts.verify && opts.verify.inventory_item_id);
+  let locationId = (opts.ref && opts.ref.location_id) || (opts.verify && opts.verify.location_id);
+  let variantId = opts.ref && opts.ref.variant_id;
 
-  const variant = variantResult.variant;
-  if (!variant) return;
+  if (!inventoryItemId) {
+    // Target the exact variant for the ordered size + colour (variant_map uses
+    // the same "<size> / <colour>" keys as variant_stock). The stored first
+    // variant is used ONLY when there is no size to match — never as a stand-in
+    // for a size that is no longer in the map (that would change the wrong size).
+    const map = mapping.variant_map && typeof mapping.variant_map === 'object' ? mapping.variant_map : null;
+    const hasMap = !!map && Object.keys(map).length > 0;
+    const key = resolveVariantKey(map, size, color);
+    if (key && map[key]) variantId = map[key];
+    else if (size && hasMap) return { applied: false, reason: `size "${size}" is no longer in the store's variants` };
+    else variantId = mapping.external_variant_id;
+    if (!variantId) return { applied: false, reason: 'no Shopify variant for this item' };
+    const variant = (await get(`/variants/${variantId}.json?fields=id,inventory_item_id,inventory_management`)).variant;
+    if (!variant) return { applied: false, reason: 'Shopify variant not found' };
+    if (!variant.inventory_management) return { applied: false, reason: 'inventory is not tracked in Shopify for this item' };
+    inventoryItemId = variant.inventory_item_id;
+  }
 
-  // Find the location holding this item via inventory_levels (read_inventory
-  // scope). /locations.json needs read_locations, which our apps don't request
-  // — the old call 403'd and the decrement silently never ran. Prefer a
-  // location with stock (items can be stocked at several).
-  const levelsResult = await shopifyGet(shop_domain, access_token,
-    `/inventory_levels.json?inventory_item_ids=${variant.inventory_item_id}`);
-  const levels = levelsResult.inventory_levels || [];
-  const level = levels.find((l) => (l.available || 0) > 0) || levels[0];
-  const locationId = level?.location_id;
-  if (!locationId) return;
+  // Levels via inventory_levels (read_inventory scope; /locations.json would
+  // need read_locations, which our apps don't request).
+  const readLevels = async () => (await get(`/inventory_levels.json?inventory_item_ids=${inventoryItemId}`)).inventory_levels || [];
+  const levels = await readLevels();
+  let level = locationId ? levels.find((l) => String(l.location_id) === String(locationId)) : null;
+  // Selling: take from a location that has stock. Giving back with no recorded
+  // place: the first location.
+  if (!level) level = (amount < 0 ? levels.find((l) => (l.available || 0) > 0) : null) || levels[0];
+  if (!level) return { applied: false, reason: 'Shopify holds no stock level for this item' };
+  locationId = level.location_id;
+  const before = Number(level.available || 0);
+  const makeRef = (b) => ({ variant_id: variantId ? String(variantId) : null, inventory_item_id: String(inventoryItemId), location_id: String(locationId), before: b, after: b + amount });
 
-  // Adjust inventory level. Shopify's adjust endpoint is POST-only — the old
-  // PUT was rejected (and the old resolve-anything helper swallowed that), so
-  // Shopify-side stock never actually decremented before this fix.
-  await shopifyPost(shop_domain, access_token, '/inventory_levels/adjust.json', {
-    location_id: locationId,
-    inventory_item_id: variant.inventory_item_id,
-    available_adjustment: -quantity,
-  });
+  // An earlier try got no clear answer and noted the level it saw. If the level
+  // has since moved by exactly our amount, that try landed late: done, do not
+  // send it again. If it moved by anything else we cannot tell — stop.
+  if (opts.verify && String(opts.verify.location_id) === String(locationId)) {
+    const seen = Number(opts.verify.before);
+    if (before === seen + amount) {
+      console.log(`[Shopify] earlier adjust landed late (${seen} → ${before}); not sending again`);
+      return { applied: true, ref: makeRef(seen) };
+    }
+    if (before !== seen) {
+      throw Object.assign(new Error(`Shopify level changed from ${seen} to ${before} after an unanswered adjust of ${amount}; cannot tell whether it landed`), { ambiguous: true });
+    }
+  }
 
-  console.log(`[Shopify] Decremented ${quantity} from variant ${variantId}${size ? ` (size ${size})` : ''}`);
+  const ref = makeRef(before);
+  const check = { inventory_item_id: String(inventoryItemId), location_id: String(locationId), before };
+  // "Did it land?" — used when Shopify gave no answer or a server error, since
+  // either can happen AFTER the change was made. Waits first: an immediate
+  // re-read can miss a change that is still being applied.
+  const settle = async (why) => {
+    await new Promise((r) => setTimeout(r, 5000));
+    let now = null;
+    try {
+      const after = (await readLevels()).find((l) => String(l.location_id) === String(locationId));
+      now = after ? Number(after.available || 0) : null;
+    } catch (_) { /* still unreachable */ }
+    if (now === before + amount) {
+      console.log(`[Shopify] adjust had no clear answer but the level moved ${before} → ${now}: treating as applied`);
+      return { applied: true, ref };
+    }
+    // Unchanged (or unreadable): retry later, carrying what we saw so the next
+    // try can spot a late landing instead of sending it twice.
+    if (now === before || now === null) throw retryable(`Shopify adjust not confirmed (${why})`, { check });
+    throw Object.assign(new Error(`Shopify adjust outcome unknown (${why}); level was ${before}, now ${now}`), { ambiguous: true });
+  };
+
+  let res;
+  try {
+    res = await shopifyRequestRaw(shop_domain, access_token, '/inventory_levels/adjust.json', 'POST', {
+      location_id: locationId,
+      inventory_item_id: inventoryItemId,
+      available_adjustment: amount,
+    }, TIMEOUT);
+  } catch (e) {
+    return settle(e.message);
+  }
+  if (res.status >= 500) return settle(`HTTP ${res.status}`);
+  if (res.status < 200 || res.status >= 300) {
+    // A 4xx is a refusal: nothing was changed.
+    throw retryable(`Shopify adjust refused: HTTP ${res.status} ${String(res.raw).slice(0, 300)}`, { httpStatus: res.status });
+  }
+  console.log(`[Shopify] Adjusted ${amount > 0 ? '+' : ''}${amount} on inventory item ${inventoryItemId}${size ? ` (size ${size})` : ''}`);
+  return { applied: true, ref };
+}
+
+/**
+ * Decrement stock in Shopify (kept for the try-on / holds path).
+ */
+async function decrementStock(dapperProductId, quantity = 1, size = null, color = null) {
+  const out = await adjustStock(dapperProductId, -Math.abs(quantity), size, color);
+  if (!out.applied) console.log(`[Shopify] decrement skipped for ${dapperProductId}: ${out.reason}`);
 }
 
 module.exports = {
-  buildInstallUrl, exchangeToken, syncProducts, getLiveStock, decrementStock,
+  buildInstallUrl, exchangeToken, syncProducts, getLiveStock, decrementStock, adjustStock,
   // internals exported for tests
   _internals: { shopifyGetWithLink, nextPathFromLink },
 };

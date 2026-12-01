@@ -49,6 +49,7 @@ require('./jobs/abandonedOrderSweep');
 require('./jobs/staleAuthSweep');
 require('./jobs/orphanUploadSweep');
 require('./jobs/marketplaceInvariantsJob');
+require('./jobs/integrationStockJob');
 
 const { errorHandler } = require('./middleware/errorHandler');
 

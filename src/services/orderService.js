@@ -780,6 +780,15 @@ async function createOrder({
         new Error('One or more items just sold out'),
         { status: 409, code: 'INSUFFICIENT_STOCK', unavailableProductIds: unavailableIds }
       );
+    } else {
+      // Our stock is lowered: owe the same reduction to the boutique's own
+      // store (Shopify) for any item that came from it. Queued in a ledger and
+      // applied in the background — never blocks or fails checkout.
+      try {
+        await require('./integrationStockSync').queueDecrements(orderId, validatedItems);
+      } catch (e) {
+        console.error('[ORDER] store stock queue failed (order continues):', orderId, e.message);
+      }
     }
   }
 
@@ -957,6 +966,9 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
       const holds = await getPlatformSettingJson('orders_holds_enabled', { enabled: false });
       if (holds.enabled !== true) {
         await supabaseAdmin.rpc('fn_restore_order_stock', { p_order_id: orderId });
+        // …and give it back in the boutique's own store too (no-op when the
+        // order had nothing from a connected store; at most once per line).
+        await require('./integrationStockSync').queueRestores(orderId);
       }
     } catch (e) {
       console.warn('[ORDER] stock restore on cancel failed:', orderId, e.message);
