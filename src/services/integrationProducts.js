@@ -51,9 +51,15 @@ async function importSyncedProduct({
   let adopted = false;
 
   if (adopt) {
+    // `source` is deliberately left as it was. It records where the listing's
+    // name, price and photos come from: a hand-made listing that gets linked
+    // stays 'manual' and keeps its curated price and photos (re-syncs only
+    // refresh price/photos where source is the store), while a listing that was
+    // imported earlier and is being re-linked after a reconnect is still
+    // 'shopify' and keeps following the store. Stock follows the link, not this.
     await supabaseAdmin.from('products')
       .update({
-        stock, source,
+        stock,
         sku: sku || undefined,           // backfill SKU only if we have one
         status: 'active',
         updated_at: new Date().toISOString(),

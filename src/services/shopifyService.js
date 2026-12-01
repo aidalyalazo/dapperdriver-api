@@ -241,7 +241,7 @@ async function _syncProducts(integrationId) {
     for (let from = 0; ; from += 1000) {
       const { data: rows, error: readErr } = await supabaseAdmin
         .from('integration_product_map')
-        .select('external_product_id, dapper_product_id, products(status, stock, variant_stock, source, images)')
+        .select('external_product_id, dapper_product_id, products(status, stock, variant_stock, source, images, price, compare_price)')
         .eq('integration_id', integrationId)
         .order('id')
         .range(from, from + 999);
@@ -316,6 +316,24 @@ async function _syncProducts(integrationId) {
                 && JSON.stringify(freshImages) !== JSON.stringify(cur.images || [])) {
               variantFields.images = freshImages;
               tally.photosRefreshed = (tally.photosRefreshed || 0) + 1;
+            }
+            // Prices follow the store as well, for the same listings: a price
+            // or sale price the merchant changes in Shopify is what a shopper
+            // is charged here from the next sync on (orders already placed keep
+            // the price they were placed at). Skipped when Shopify gave no
+            // usable price, so the 0.01 placeholder can never replace a real one,
+            // and when the buyable sizes are priced differently (it would flip).
+            if (cur.source === 'shopify' && l.priceKnown === true && l.priceUniform !== true) {
+              tally.mixedPricesLeftAlone = (tally.mixedPricesLeftAlone || 0) + 1;
+            } else if (cur.source === 'shopify' && l.priceKnown === true && cur.price != null) {
+              const cents = (n) => (n == null ? null : Math.round(Number(n) * 100));
+              const freshPrice = l.fields.price;
+              const freshCompare = l.fields.compare_price == null ? null : l.fields.compare_price;
+              if (cents(freshPrice) !== cents(cur.price) || cents(freshCompare) !== cents(cur.compare_price)) {
+                variantFields.price = freshPrice;
+                variantFields.compare_price = freshCompare;
+                tally.pricesRefreshed = (tally.pricesRefreshed || 0) + 1;
+              }
             }
             // Only ever move a listing between active and out_of_stock; one
             // the owner removed ('inactive') or drafted stays as they left it.
@@ -456,7 +474,9 @@ async function _syncProducts(integrationId) {
     }
     console.log(`[Shopify sync] ${shop_domain}: ${imported} listed, ${skipped} updated, ${errors} errors; `
       + `${tally.soldOutNotListed} sold out (not listed), ${tally.colorsWithoutPhoto} colours without a photo (not listed), `
-      + `${tally.retired} retired, ${tally.deletedByAdmin} previously deleted by an admin`);
+      + `${tally.retired} retired, ${tally.deletedByAdmin} previously deleted by an admin, `
+      + `${tally.photosRefreshed || 0} photo sets refreshed, ${tally.pricesRefreshed || 0} prices refreshed`
+      + (tally.mixedPricesLeftAlone ? `, ${tally.mixedPricesLeftAlone} with differently-priced sizes (price left alone)` : ''));
   } catch (e) {
     // A failed fetch must be LOUD: record it on the row (admin-visible, with
     // partial tallies so a half-populated catalog is explained) and rethrow —

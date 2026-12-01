@@ -283,6 +283,13 @@ function mapShopifyProduct(sp) {
     const priced = (rows.find((r) => r.qty > 0) || rows[0]).v;
     const price = parseFloat(priced.price);
     const compare = priced.compare_at_price != null ? parseFloat(priced.compare_at_price) : NaN;
+    // A listing has ONE price. If the sizes a shopper can buy are priced
+    // differently in the store, "the" price depends on which size happens to be
+    // in stock first, and would flip as sizes sell and restock — so a re-sync
+    // leaves such a listing's price alone (see priceKnown / priceUniform).
+    const buyable = rows.some((r) => r.qty > 0) ? rows.filter((r) => r.qty > 0) : rows;
+    const priceKey = (v) => `${parseFloat(v.price)}|${v.compare_at_price != null ? parseFloat(v.compare_at_price) : ''}`;
+    const priceUniform = new Set(buyable.map((r) => priceKey(r.v))).size === 1;
     const first = g.variants[0];
 
     listings.push({
@@ -293,6 +300,10 @@ function mapShopifyProduct(sp) {
       externalVariantId: String(first.id != null ? first.id : ''),
       color: g.color || null,
       sku: clean(first.sku) || null,
+      // False when Shopify gave no usable price and `fields.price` is only the
+      // 0.01 placeholder — a re-sync must never save that over a real price.
+      priceKnown: Number.isFinite(price) && price > 0,
+      priceUniform,
       stock,
       sizes,
       sizeInventory: hasSizes ? sizeInventory : null,
