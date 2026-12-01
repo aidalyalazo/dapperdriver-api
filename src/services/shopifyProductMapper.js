@@ -45,6 +45,15 @@ const { htmlToText } = require('../utils/htmlToText');
 // threshold (5) so it never shows a false scarcity warning.
 const UNTRACKED_STOCK = 10;
 const IMAGE_WIDTH = 1000;
+// Whole-photo canvas for photos wider than the app's photo boxes (see resizedImage).
+const CANVAS_RATIO = 3 / 4;       // canvas width / height
+// Photos wider than this (width / height) get the canvas. The card box is 0.78
+// wide per 1 tall, but a photo only slightly wider than that loses just a
+// sliver at the sides when it fills the box, and the canvas would cost it more
+// than that (white strips, a lower position on the product page) — so the
+// canvas starts at 0.9, where the side cut passes ~13%.
+const CANVAS_MIN_RATIO = 0.9;
+const CANVAS_COLOR = 'ffffff';
 // Separates the Shopify product id from the colour in a split listing's
 // external id, e.g. "7719957135475::Gold".
 const COLOR_ID_SEPARATOR = '::';
@@ -106,12 +115,35 @@ function variantQuantity(v) {
   return Number.isFinite(q) && q > 0 ? q : 0;
 }
 
-function resizedImage(src) {
+/**
+ * The address stored for a photo: a 1000-wide copy from Shopify's image server.
+ *
+ * The app shows product photos in TALL boxes and fills them (cards are about
+ * 0.78 wide per 1 tall, the product page 0.82; the Saved screen's box is nearly
+ * square and gets its own canvas shape, see utils/productImages). A photo wider than its box is
+ * zoomed until its height fits and the sides are cut off — a 500x271 shoe shot
+ * showed as a close-up of two straps. So a photo wider than the box is asked
+ * for on a 3:4 white canvas (`height` + `pad_color`): Shopify fits the WHOLE
+ * photo inside it, and the app then has nothing to cut. Photos that are already
+ * tall are left exactly as before. Needs the photo's size, which Shopify sends
+ * with every image; without it the plain 1000-wide copy is used.
+ */
+function resizedImage(img) {
+  const src = typeof img === 'string' ? img : (img && img.src);
   try {
     const u = new URL(src);
     const shopifyCdn = u.hostname === 'cdn.shopify.com' || u.pathname.includes('/cdn/shop/');
     if (!shopifyCdn) return src;
     u.searchParams.set('width', String(IMAGE_WIDTH));
+    u.searchParams.delete('height');
+    u.searchParams.delete('pad_color');
+    u.searchParams.delete('crop');
+    const w = img && typeof img === 'object' ? Number(img.width) : NaN;
+    const h = img && typeof img === 'object' ? Number(img.height) : NaN;
+    if (w > 0 && h > 0 && w / h > CANVAS_MIN_RATIO) {
+      u.searchParams.set('height', String(Math.round(IMAGE_WIDTH / CANVAS_RATIO)));
+      u.searchParams.set('pad_color', CANVAS_COLOR);
+    }
     return u.toString();
   } catch {
     return src;
@@ -199,7 +231,11 @@ function listingName(title, color) {
  *   excludedColors: string[]          colours left out for lack of their own photo
  * }}
  */
-function mapShopifyProduct(sp) {
+function mapShopifyProduct(sp, opts = {}) {
+  // opts.hiddenPhotos: { [listing external id]: [Shopify image id, ...] } —
+  // unassigned photos that were checked by eye and show a colour this listing
+  // does not sell (see src/data/shopifyPhotoOverrides.json).
+  const hiddenPhotos = (opts && opts.hiddenPhotos) || null;
   const reason = skipReason(sp);
   if (reason) return { skip: reason };
 
@@ -232,6 +268,12 @@ function mapShopifyProduct(sp) {
   const excludedColors = [];
 
   for (const g of groups) {
+    const externalProductId = g.key ? `${sp.id}${COLOR_ID_SEPARATOR}${g.key}` : String(sp.id);
+    const hiddenList = hiddenPhotos && Array.isArray(hiddenPhotos[externalProductId]) ? hiddenPhotos[externalProductId] : null;
+    const hidden = hiddenList && hiddenList.length ? new Set(hiddenList.map(String)) : null;
+    // Only photos the merchant did NOT assign to this colour can be hidden; a
+    // photo assigned to it is always shown.
+    const visible = (list) => (hidden ? list.filter((img) => !hidden.has(String(img.id))) : list);
     let images;
     if (split) {
       // A colour is listed only when the merchant gave it a photo of its own:
@@ -246,7 +288,7 @@ function mapShopifyProduct(sp) {
         if (o.multi) return o.colours.has(g.key); // shared by a few colours, this one included
         return o.owner === g.key || o.owner === null;
       });
-      images = [...own, ...rest].map((i) => i.src);
+      images = [...own, ...visible(rest)];
     } else {
       // One colour: every photo is this listing's, but lead with the one(s) the
       // merchant assigned to its variants — that is the photo their own site
@@ -254,7 +296,9 @@ function mapShopifyProduct(sp) {
       // that is no longer sold ("Zoe Heel" was Gold only, yet led with cream).
       const assigned = allImages.filter((img, i) => imageOwners[i].tagged);
       const others = allImages.filter((img, i) => !imageOwners[i].tagged);
-      images = [...assigned, ...others].map((i) => i.src);
+      // With no assigned photo there is no reference for "this listing's
+      // colour", so nothing is hidden (and a listing never loses every photo).
+      images = assigned.length ? [...assigned, ...visible(others)] : [...others];
     }
 
     const sizeOrder = [];
@@ -296,7 +340,7 @@ function mapShopifyProduct(sp) {
       // Keyed by the normalised colour whenever the product has a colour at
       // all, so the listing keeps its identity (saves, reviews, sales) when the
       // merchant fixes a colour's spelling or adds a second colour later.
-      externalProductId: g.key ? `${sp.id}${COLOR_ID_SEPARATOR}${g.key}` : String(sp.id),
+      externalProductId,
       externalVariantId: String(first.id != null ? first.id : ''),
       color: g.color || null,
       sku: clean(first.sku) || null,

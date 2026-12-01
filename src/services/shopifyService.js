@@ -219,9 +219,11 @@ async function _syncProducts(integrationId) {
 
     const products = [];
     const unmappedProductIds = new Set();
+    // Leftover photos of colours a listing does not sell, checked by eye.
+    const hiddenPhotos = require('../utils/shopifyPhotoOverrides').hiddenPhotosForShop(shop_domain);
     for (const sp of catalog) {
       try {
-        const m = mapShopifyProduct(sp);
+        const m = mapShopifyProduct(sp, { hiddenPhotos });
         if (m.skip) {
           console.log(`[Shopify sync] Skipping product ${sp.id} (${sp.title}): ${m.skip}`);
           continue;

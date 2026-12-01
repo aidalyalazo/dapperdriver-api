@@ -19,11 +19,51 @@ function withShopifyWidth(src, width) {
     const u = new URL(src);
     const shopifyCdn = u.hostname === 'cdn.shopify.com' || u.pathname.includes('/cdn/shop/');
     if (!shopifyCdn || !u.searchParams.has('width')) return src;
+    // A photo stored on a whole-photo canvas (`height` + `pad_color`, see
+    // shopifyProductMapper.resizedImage) keeps its shape at the new size.
+    const oldWidth = Number(u.searchParams.get('width'));
+    const oldHeight = Number(u.searchParams.get('height'));
     u.searchParams.set('width', String(width));
+    if (oldWidth > 0 && oldHeight > 0) {
+      u.searchParams.set('height', String(Math.round(oldHeight * width / oldWidth)));
+    }
     return u.toString();
   } catch {
     return src;
   }
+}
+
+/**
+ * The Saved screen's photo box is nearly square (0.967 wide per 1 tall) and
+ * top-aligned. The stored 3:4 whole-photo canvas is taller than that box, so
+ * the box would show a white band on top and cut the bottom of the photo. For
+ * that screen the same photo is asked for on a canvas of the box's own shape.
+ * Only addresses that already carry a canvas are changed.
+ */
+const SAVED_BOX_RATIO = 0.967;
+
+function withCanvasRatio(src, ratio) {
+  if (typeof src !== 'string' || !src || !(ratio > 0)) return src;
+  try {
+    const u = new URL(src);
+    const shopifyCdn = u.hostname === 'cdn.shopify.com' || u.pathname.includes('/cdn/shop/');
+    const width = Number(u.searchParams.get('width'));
+    if (!shopifyCdn || !(width > 0) || !u.searchParams.has('height') || !u.searchParams.has('pad_color')) return src;
+    u.searchParams.set('height', String(Math.round(width / ratio)));
+    return u.toString();
+  } catch {
+    return src;
+  }
+}
+
+/** Copy of a saved-items row list with photos shaped for the Saved screen. */
+function withSavedScreenImages(rows) {
+  if (!Array.isArray(rows)) return rows;
+  return rows.map((row) => {
+    const p = row && row.products;
+    if (!p || !Array.isArray(p.images)) return row;
+    return { ...row, products: { ...p, images: p.images.map((u) => withCanvasRatio(u, SAVED_BOX_RATIO)) } };
+  });
 }
 
 /** Copy of a product row with page-sized photos. */
@@ -32,4 +72,7 @@ function withDetailImages(product) {
   return { ...product, images: product.images.map((u) => withShopifyWidth(u, DETAIL_IMAGE_WIDTH)) };
 }
 
-module.exports = { withShopifyWidth, withDetailImages, DETAIL_IMAGE_WIDTH };
+module.exports = {
+  withShopifyWidth, withDetailImages, DETAIL_IMAGE_WIDTH,
+  withCanvasRatio, withSavedScreenImages, SAVED_BOX_RATIO,
+};

@@ -236,7 +236,7 @@ router.get(
       .order('created_at', { ascending: false });
 
     if (error) throw new Error(error.message);
-    res.json({ data });
+    res.json({ data: require('../utils/productImages').withSavedScreenImages(data) });
   })
 );
 

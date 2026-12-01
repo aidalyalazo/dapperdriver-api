@@ -1,0 +1,298 @@
+{
+ "_about": "Unassigned Shopify photos that show a colour the listing does not sell. Checked by eye on 2026-12-01 against each listing's assigned photo; only clear mismatches are listed. See src/utils/shopifyPhotoOverrides.js.",
+ "shops": {
+  "shoes2youmiami.myshopify.com": {
+   "reviewed": "2026-12-01",
+   "hide": {
+    "7950181728371::pewter": [
+     "38405792727155",
+     "38405792694387"
+    ],
+    "8230615253107::pewter": [
+     "41130154000499",
+     "41130153967731"
+    ],
+    "8230623084659::pewter": [
+     "41130121166963"
+    ],
+    "8230623084659::champagne": [
+     "41130121134195"
+    ],
+    "8056138006643::off white": [
+     "38862124220531"
+    ],
+    "8056138006643::coffee": [
+     "38862124187763"
+    ],
+    "8169614475379::gold": [
+     "39733234401395",
+     "39733248393331"
+    ],
+    "8122839826547::black": [
+     "39778040709235"
+    ],
+    "8122839826547::coffee": [
+     "39778040709235"
+    ],
+    "8122839826547::gold": [
+     "39778040709235"
+    ],
+    "8093043261555::black": [
+     "39096007295091",
+     "39096007327859",
+     "39096031641715"
+    ],
+    "8093043261555::beige": [
+     "39096007295091",
+     "39096007327859",
+     "39096007360627"
+    ],
+    "8090484080755::silver": [
+     "39078830538867",
+     "39078830571635"
+    ],
+    "8090484080755::gold": [
+     "39078830604403",
+     "39078830538867"
+    ],
+    "8090475692147::gold": [
+     "39078565019763"
+    ],
+    "8090461077619::gold": [
+     "39078318047347",
+     "39078318080115"
+    ],
+    "8090461077619::black": [
+     "39078318047347",
+     "39078318014579"
+    ],
+    "8090442399859::gold": [
+     "39077974474867",
+     "39077974507635"
+    ],
+    "8090442399859::black": [
+     "39077974474867",
+     "39077974442099"
+    ],
+    "8080758046835::pewter nude": [
+     "40763020738675",
+     "40763032010867",
+     "40763031978099"
+    ],
+    "8056145444979::pewter": [
+     "38862208925811"
+    ],
+    "8056145444979::bronze": [
+     "38862208958579"
+    ],
+    "8056145444979::black": [
+     "38862208925811",
+     "38862208958579"
+    ],
+    "8041912205427::black": [
+     "38861806633075",
+     "38861806600307"
+    ],
+    "8041912205427::navy": [
+     "38861806633075",
+     "38861806567539"
+    ],
+    "8041912205427::beige": [
+     "38861806600307",
+     "38861806567539"
+    ],
+    "7985280286835::brown gold": [
+     "38136744902771",
+     "38136744804467"
+    ],
+    "7934532845683::mousse": [
+     "37636063428723"
+    ],
+    "7934520754291::gold": [
+     "37635924328563"
+    ],
+    "7934520754291::onix": [
+     "37635924295795"
+    ],
+    "7934513578099::off white": [
+     "37635798204531"
+    ],
+    "7934513578099::mousse": [
+     "37635798171763"
+    ],
+    "7926980870259::black": [
+     "37553715118195"
+    ],
+    "7921703321715::gold": [
+     "37494584901747",
+     "37494584934515"
+    ],
+    "7921703321715::black": [
+     "37494584901747",
+     "37494584934515"
+    ],
+    "7880171356275::black python bone": [
+     "37010487181427"
+    ],
+    "7880155496563::marine": [
+     "37009880645747",
+     "37009868062835"
+    ],
+    "7880155496563::olive": [
+     "39125724954739"
+    ],
+    "7847969161331::black": [
+     "36663340957811"
+    ],
+    "7847969161331::nude": [
+     "36663340892275"
+    ],
+    "7692914163827::black": [
+     "34853566316659"
+    ],
+    "7543602675827::off white": [
+     "34771175178355",
+     "34771188220019",
+     "34780815622259",
+     "34780815589491",
+     "34780815655027"
+    ],
+    "7482692173939::gold": [
+     "34950616416371"
+    ],
+    "7482751582323::pewter": [
+     "34795693604979"
+    ],
+    "7482751582323::hot pink": [
+     "34795693604979"
+    ],
+    "7482751582323::coconut wrap heel": [
+     "34795693604979"
+    ],
+    "7482751582323::fushia wrap heel": [
+     "34795693604979"
+    ],
+    "7482751582323::navy galaxie wrap heel": [
+     "34795693604979"
+    ],
+    "7482751582323::orange wrap heel": [
+     "34795693604979"
+    ],
+    "7482751582323::white wrap heel": [
+     "34795693604979"
+    ],
+    "7455502532723::croissant viper": [
+     "33879223337075",
+     "33886253351027"
+    ],
+    "7455502532723::viper print black": [
+     "33886271897715"
+    ],
+    "7258114588787::black": [
+     "34950857457779",
+     "32857408372851"
+    ],
+    "7258113998963::black": [
+     "34950772162675",
+     "32857332023411"
+    ],
+    "7248250962035::brown": [
+     "34668385894515"
+    ],
+    "7201623375987::black suede": [
+     "34780326592627",
+     "34780326527091"
+    ],
+    "7201623375987::nude suede": [
+     "34780326592627",
+     "34780326527091"
+    ],
+    "7155405127795::nude": [
+     "34950836027507"
+    ],
+    "7148356141171::pink": [
+     "32390468173939",
+     "32390468305011"
+    ],
+    "7135309299827::nude": [
+     "36721042620531"
+    ],
+    "7135309299827::gold": [
+     "32374740320371"
+    ],
+    "7135309299827::silver": [
+     "32374781247603"
+    ],
+    "7130170589299::pink": [
+     "32276095762547",
+     "32276095893619"
+    ]
+   },
+   "_names": {
+    "7950181728371::pewter": "Pryme Sandal - Pewter",
+    "8230615253107::pewter": "Remi Mule - Pewter",
+    "8230623084659::pewter": "Noura Sandal - Pewter",
+    "8230623084659::champagne": "Noura Sandal - Champagne",
+    "8056138006643::off white": "Natty Mary Jane - Off white",
+    "8056138006643::coffee": "Natty Mary Jane - Coffee",
+    "8169614475379::gold": "Zoe Heel - Gold",
+    "8122839826547::black": "Bianca Heel - Black",
+    "8122839826547::coffee": "Bianca Heel - Coffee",
+    "8122839826547::gold": "Bianca Heel - Gold",
+    "8093043261555::black": "Pietra Heel - Black",
+    "8093043261555::beige": "Pietra Heel - Beige",
+    "8090484080755::silver": "Polara Heel - Silver",
+    "8090484080755::gold": "Polara Heel - Gold",
+    "8090475692147::gold": "Prestina Heel - Gold",
+    "8090461077619::gold": "Prysmal Heel - Gold",
+    "8090461077619::black": "Prysmal Heel - Black",
+    "8090442399859::gold": "Paradis Heels - Gold",
+    "8090442399859::black": "Paradis Heels - Black",
+    "8080758046835::pewter nude": "Carah Sling Back - Pewter/Nude",
+    "8056145444979::pewter": "Orly Peeptoe Mule - Pewter",
+    "8056145444979::bronze": "Orly Peeptoe Mule - Bronze",
+    "8056145444979::black": "Orly Peeptoe Mule - Black",
+    "8041912205427::black": "Petite Fleur Sandal - Black",
+    "8041912205427::navy": "Petite Fleur Sandal - Navy",
+    "8041912205427::beige": "Petite Fleur Sandal - Beige",
+    "7985280286835::brown gold": "Xlomi Wedge - Brown/Gold",
+    "7934532845683::mousse": "Cecil Espadrille - Mousse",
+    "7934520754291::gold": "Adelle Heel - Gold",
+    "7934520754291::onix": "Adelle Heel - Onix",
+    "7934513578099::off white": "Thara Wedge - Off White",
+    "7934513578099::mousse": "Thara Wedge - Mousse",
+    "7926980870259::black": "Dalila Lofer - Black",
+    "7921703321715::gold": "Botero Breeze Heels - Gold",
+    "7921703321715::black": "Botero Breeze Heels - Black",
+    "7880171356275::black python bone": "Heidi Sling Back Pump - Black/Python Bone",
+    "7880155496563::marine": "Sandra Flat - Marine",
+    "7880155496563::olive": "Sandra Flat - Olive",
+    "7847969161331::black": "Aylin Heel - Black",
+    "7847969161331::nude": "Aylin Heel - Nude",
+    "7692914163827::black": "Botero Bardot Ballet Flats - Black",
+    "7543602675827::off white": "Peter Platform - Off White",
+    "7482692173939::gold": "Thelma Platform - Gold",
+    "7482751582323::pewter": "Victoria Heel - Pewter",
+    "7482751582323::hot pink": "Victoria Heel - Hot Pink",
+    "7482751582323::coconut wrap heel": "Victoria Heel - Coconut/Wrap Heel",
+    "7482751582323::fushia wrap heel": "Victoria Heel - Fushia/Wrap Heel",
+    "7482751582323::navy galaxie wrap heel": "Victoria Heel - Navy Galaxie/Wrap Heel",
+    "7482751582323::orange wrap heel": "Victoria Heel - Orange/Wrap Heel",
+    "7482751582323::white wrap heel": "Victoria Heel - White/Wrap Heel",
+    "7455502532723::croissant viper": "Sage Heel - Croissant/Viper",
+    "7455502532723::viper print black": "Sage Heel - Viper Print/Black",
+    "7258114588787::black": "Botero Avery Platform - Black",
+    "7258113998963::black": "Botero Emma Platform - Black",
+    "7248250962035::brown": "Aloha 1 Sandal - Brown",
+    "7201623375987::black suede": "Wilson Heel - Black Suede",
+    "7201623375987::nude suede": "Wilson Heel - Nude Suede",
+    "7155405127795::nude": "Sophy Platform - Nude",
+    "7148356141171::pink": "Linda 89 Sandal - Pink",
+    "7135309299827::nude": "Lauren Platform - Nude",
+    "7135309299827::gold": "Lauren Platform - Gold",
+    "7135309299827::silver": "Lauren Platform - Silver",
+    "7130170589299::pink": "Eloisa Heel - Pink"
+   }
+  }
+ }
+}
