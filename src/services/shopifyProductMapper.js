@@ -248,7 +248,13 @@ function mapShopifyProduct(sp) {
       });
       images = [...own, ...rest].map((i) => i.src);
     } else {
-      images = allImages.map((i) => i.src);
+      // One colour: every photo is this listing's, but lead with the one(s) the
+      // merchant assigned to its variants — that is the photo their own site
+      // shows for it. Shopify's order can start with a leftover shot of a colour
+      // that is no longer sold ("Zoe Heel" was Gold only, yet led with cream).
+      const assigned = allImages.filter((img, i) => imageOwners[i].tagged);
+      const others = allImages.filter((img, i) => !imageOwners[i].tagged);
+      images = [...assigned, ...others].map((i) => i.src);
     }
 
     const sizeOrder = [];

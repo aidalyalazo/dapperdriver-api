@@ -241,7 +241,7 @@ async function _syncProducts(integrationId) {
     for (let from = 0; ; from += 1000) {
       const { data: rows, error: readErr } = await supabaseAdmin
         .from('integration_product_map')
-        .select('external_product_id, dapper_product_id, products(status, stock, variant_stock)')
+        .select('external_product_id, dapper_product_id, products(status, stock, variant_stock, source, images)')
         .eq('integration_id', integrationId)
         .order('id')
         .range(from, from + 999);
@@ -306,6 +306,17 @@ async function _syncProducts(integrationId) {
           };
 
           if (existing) {
+            // Photos follow the store for listings that CAME from the store
+            // (source 'shopify'): a photo the merchant adds, removes, reorders
+            // or assigns to a colour shows up here on the next sync. A manual
+            // listing that was linked to the store keeps its own curated photos.
+            const cur = existing.products || {};
+            const freshImages = (l.fields && Array.isArray(l.fields.images)) ? l.fields.images : null;
+            if (cur.source === 'shopify' && freshImages && freshImages.length
+                && JSON.stringify(freshImages) !== JSON.stringify(cur.images || [])) {
+              variantFields.images = freshImages;
+              tally.photosRefreshed = (tally.photosRefreshed || 0) + 1;
+            }
             // Only ever move a listing between active and out_of_stock; one
             // the owner removed ('inactive') or drafted stays as they left it.
             const { error: updErr } = await supabaseAdmin
