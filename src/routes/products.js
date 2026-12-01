@@ -146,7 +146,8 @@ router.get(
       .single();
 
     if (error) throw Object.assign(new Error('Product not found'), { status: 404 });
-    res.json(data);
+    // The product page shows photos full-screen: send page-sized copies (lists keep the lighter ones).
+    res.json(require('../utils/productImages').withDetailImages(data));
   })
 );
 
