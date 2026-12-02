@@ -2,6 +2,9 @@ const router = require('express').Router();
 const { authenticate, optionalAuth, requireRole } = require('../middleware/auth');
 const { asyncHandler } = require('../middleware/errorHandler');
 const { supabaseAdmin } = require('../config/supabase');
+// Required here, not inside the handler: a missing file must stop the server
+// from starting, not turn every product list into a 500.
+const { sizeLabelsFor } = require('../utils/sizeFilter');
 
 /**
  * GET /api/v1/products
@@ -69,6 +72,11 @@ router.get(
       if (safe) query = query.or(`name.ilike.%${safe}%,category.ilike.%${safe}%,description.ilike.%${safe}%`);
     }
     if (source) query = query.eq('source', source);
+    // Size filter (app 1.0.2+): listings with at least one of the sizes in
+    // stock. Applied in the database, so it narrows the list before the page
+    // cut-off (the city filter below still runs after it).
+    const sizeLabels = sizeLabelsFor(req.query.size);
+    if (sizeLabels.length) query = query.overlaps('sizes', sizeLabels);
 
     // Filter by city if provided (via boutique relationship)
     if (city_id) {
@@ -104,7 +112,10 @@ router.get(
     // so log real text searches here (the standalone /search route is unused by the
     // app). Zero-result queries are literal demand gaps for the admin Search board.
     // Skip the 'sale' shortcut and blank/category-chip traffic.
-    if (search && !searchIsSale && String(search).trim()) {
+    // A size-narrowed search is not logged: "dress" in 3X finding nothing is
+    // not a missing-dress signal, and each change of size would log the same
+    // words again.
+    if (search && !searchIsSale && String(search).trim() && !sizeLabels.length) {
       supabaseAdmin
         .from('search_logs')
         .insert({
