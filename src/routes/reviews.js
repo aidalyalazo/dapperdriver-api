@@ -143,7 +143,7 @@ router.post(
       await supabaseAdmin.from('notifications').insert({
         user_id: ownerId,
         type: 'new_review',
-        title: `⭐ New ${rating}-star review`,
+        title: `New ${rating}-star review`,
         body: snippet ? `${prod.name || 'Your product'}: "${snippet}"` : `${prod.name || 'Your product'} received a new review.`,
         data: { product_id, review_id: review.id },
         is_read: false,

@@ -207,7 +207,7 @@ router.post(
     // their card with no in-app explanation. Best-effort (never fail the refund).
     try {
       if (order.shopper_id) {
-        const title = '💸 Refund Issued';
+        const title = 'Refund Issued';
         const body  = `You've been refunded $${Number(actualAmount).toFixed(2)} for order ${order.order_number || ''}`.trim() + '.';
         const { data: sh } = await supabaseAdmin
           .from('shoppers').select('fcm_token').eq('user_id', order.shopper_id).maybeSingle();

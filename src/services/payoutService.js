@@ -198,7 +198,7 @@ async function cashOut({ recipientId, recipientType }) {
     .insert({
       user_id: recipientId,
       type: 'payout_sent',
-      title: '💸 Payout Sent',
+      title: 'Payout Sent',
       body: `Your payout of $${total.toFixed(2)} has been sent to your bank account.`,
       data: { payout_id: payoutId, amount: total },
       is_read: false,

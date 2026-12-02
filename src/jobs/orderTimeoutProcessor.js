@@ -102,10 +102,10 @@ async function processTimedOutRefunds() {
         // AND uncollected-pickup cancels, so the copy must not always blame the boutique.
         const msg =
           order.decline_reason === 'no_driver'
-            ? { title: '❌ Order Cancelled', body: 'We couldn\'t find an available driver. A full refund is on its way.' }
+            ? { title: 'Order Cancelled', body: 'We couldn\'t find an available driver. A full refund is on its way.' }
           : order.decline_reason === 'uncollected_pickup'
-            ? { title: '❌ Pickup Cancelled', body: 'Your pickup order wasn\'t collected in time, so we cancelled it — you haven\'t been charged.' }
-            : { title: '❌ Order Cancelled', body: 'The boutique didn\'t respond in time. A full refund is on its way.' };
+            ? { title: 'Pickup Cancelled', body: 'Your pickup order wasn\'t collected in time, so we cancelled it — you haven\'t been charged.' }
+            : { title: 'Order Cancelled', body: 'The boutique didn\'t respond in time. A full refund is on its way.' };
 
         // FCM push to shopper (was hardcoded null → no push ever sent). Looks up the
         // shopper's token; actually delivers once APNs/Firebase is configured.

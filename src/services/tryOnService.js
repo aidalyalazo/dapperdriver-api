@@ -238,7 +238,7 @@ async function bookSession({
     if (token) {
       await sendOrderNotification({
         tokens: [token],
-        title:  '👗 New Try-On Request',
+        title:  'New Try-On Request',
         body:   `A shopper has booked a try-on for ${new Date(slot.scheduled_at).toLocaleDateString()}`,
         orderId: sessionId,
       });

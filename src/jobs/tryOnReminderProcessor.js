@@ -13,9 +13,9 @@ const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 
 const WINDOWS = [
-  { key: '24h',  ms: 24 * 60 * 60 * 1000, label: '24 hours',   title: '👗 Try-On Tomorrow',   body: 'Your try-on is tomorrow — make sure your address is correct.' },
-  { key: '2h',   ms:  2 * 60 * 60 * 1000, label: '2 hours',    title: '⏰ Try-On in 2 Hours',  body: 'Your driver will arrive in about 2 hours. Get ready!' },
-  { key: '30min',ms: 30 * 60 * 1000,       label: '30 minutes', title: '🚗 Driver on the Way', body: 'Your try-on starts in 30 minutes! The driver is getting ready.' },
+  { key: '24h',  ms: 24 * 60 * 60 * 1000, label: '24 hours',   title: 'Try-On Tomorrow',   body: 'Your try-on is tomorrow — make sure your address is correct.' },
+  { key: '2h',   ms:  2 * 60 * 60 * 1000, label: '2 hours',    title: 'Try-On in 2 Hours',  body: 'Your driver will arrive in about 2 hours. Get ready!' },
+  { key: '30min',ms: 30 * 60 * 1000,       label: '30 minutes', title: 'Driver on the Way', body: 'Your try-on starts in 30 minutes! The driver is getting ready.' },
 ];
 
 async function processReminders() {

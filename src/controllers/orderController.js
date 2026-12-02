@@ -536,7 +536,7 @@ async function notifyShopperItemGone({ order, itemName, refundAmount = 0, cancel
     const { data: shopper } = await supabaseAdmin
       .from('shoppers').select('fcm_token').eq('user_id', order.shopper_id).single();
     const partial = !cancelled && removedQty > 0 && removedQty < lineQty;
-    const title = cancelled ? '❌ Order Cancelled' : '⚠️ Item Unavailable';
+    const title = cancelled ? 'Order Cancelled' : 'Item Unavailable';
     let body;
     if (cancelled) {
       body = `Sorry — "${itemName}" sold out and was the only item. Your order was cancelled and fully refunded.`;

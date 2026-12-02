@@ -127,7 +127,7 @@ async function findAndAssignDriver(orderId, retryCount = 0) {
       if (order.boutiques?.fcm_token) {
         await sendOrderNotification({
           tokens: [order.boutiques.fcm_token],
-          title: '⏳ Finding a Driver',
+          title: 'Finding a Driver',
           body: 'No drivers available yet. Broadcasting to all drivers — retrying in 2 minutes.',
           orderId,
         }).catch(() => {});
@@ -245,7 +245,7 @@ async function assignDriverToOrder(order, driver, boutiqueLat, boutiqueLng) {
   if (driver.fcm_token) {
     await sendOrderNotification({
       tokens: [driver.fcm_token],
-      title: '🚗 New Delivery!',
+      title: 'New Delivery!',
       body: `New delivery from ${order.boutiques?.name}. ${dist.toFixed(1)} miles away.`,
       orderId,
     }).catch(() => {});
@@ -288,7 +288,7 @@ async function broadcastToAllDrivers(orderId, cityId) {
     if (tokens.length > 0) {
       await sendOrderNotification({
         tokens,
-        title: '🚗 New Delivery Available!',
+        title: 'New Delivery Available!',
         body: 'A DapperDriver order is ready for pickup. Open the app to accept it.',
         orderId,
       }).catch(() => {});

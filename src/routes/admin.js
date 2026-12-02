@@ -94,7 +94,7 @@ router.patch(
       await Promise.resolve(supabaseAdmin.from('notifications').insert({
         user_id: data.user_id,
         type: approved ? 'boutique_approved' : 'boutique_suspended',
-        title: approved ? '🎉 You\'re approved!' : 'Account suspended',
+        title: approved ? 'You\'re approved!' : 'Account suspended',
         body: approved
           ? `${data.name} is live on DapperDriver. Add products and start selling.`
           : `${data.name} has been suspended. Contact support for details.`,
@@ -256,7 +256,7 @@ router.patch(
       await Promise.resolve(supabaseAdmin.from('notifications').insert({
         user_id: data.user_id,
         type: 'driver_approved',
-        title: '🚗 You\'re approved to drive!',
+        title: 'You\'re approved to drive!',
         body: 'Your DapperDriver application was approved. Go online to start accepting deliveries.',
         data: { driver_id: data.id },
         is_read: false,
@@ -322,7 +322,7 @@ router.patch(
         .insert({
           user_id: notifyUserId,
           type: approved ? 'document_approved' : 'document_rejected',
-          title: approved ? '✅ Document Approved' : '❌ Document Rejected',
+          title: approved ? 'Document Approved' : 'Document Rejected',
           body: approved
             ? `Your ${data.doc_type} has been approved.`
             : `Your ${data.doc_type} was rejected. Please resubmit.`,
@@ -2075,13 +2075,13 @@ router.post(
       ]);
       const dBody = `Order ${updated.order_number || ''} is ready for pickup.`.trim();
       if (drv?.user_id) {
-        if (drv.fcm_token) sendOrderNotification({ tokens: [drv.fcm_token], title: '🚗 New delivery assigned', body: dBody, orderId }).catch(() => {});
-        await supabaseAdmin.from('notifications').insert({ user_id: drv.user_id, type: 'delivery_assigned', title: '🚗 New delivery assigned', body: dBody, data: { order_id: orderId }, is_read: false, sent_push: !!drv.fcm_token });
+        if (drv.fcm_token) sendOrderNotification({ tokens: [drv.fcm_token], title: 'New delivery assigned', body: dBody, orderId }).catch(() => {});
+        await supabaseAdmin.from('notifications').insert({ user_id: drv.user_id, type: 'delivery_assigned', title: 'New delivery assigned', body: dBody, data: { order_id: orderId }, is_read: false, sent_push: !!drv.fcm_token });
       }
       if (updated.shopper_id) {
         const sBody = 'A driver is on the way to pick up your order.';
-        if (shp?.fcm_token) sendOrderNotification({ tokens: [shp.fcm_token], title: '🚗 Driver Assigned', body: sBody, orderId }).catch(() => {});
-        await supabaseAdmin.from('notifications').insert({ user_id: updated.shopper_id, type: 'driver_assigned', title: '🚗 Driver Assigned', body: sBody, data: { order_id: orderId }, is_read: false, sent_push: !!shp?.fcm_token });
+        if (shp?.fcm_token) sendOrderNotification({ tokens: [shp.fcm_token], title: 'Driver Assigned', body: sBody, orderId }).catch(() => {});
+        await supabaseAdmin.from('notifications').insert({ user_id: updated.shopper_id, type: 'driver_assigned', title: 'Driver Assigned', body: sBody, data: { order_id: orderId }, is_read: false, sent_push: !!shp?.fcm_token });
       }
     } catch (e) { console.warn('[ADMIN ASSIGN] notification failed (non-fatal):', e?.message); }
 

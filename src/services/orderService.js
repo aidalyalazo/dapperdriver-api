@@ -63,15 +63,15 @@ const PICKUP_ORDER_TRANSITIONS = {
  * Human-readable FCM notification copy per transition.
  */
 const STATUS_NOTIFICATIONS = {
-  confirmed: { title: '🛍️ Order Confirmed!', body: 'Your DapperDriver order has been confirmed.' },
-  preparing: { title: '👗 Boutique is Preparing', body: 'The boutique is preparing your items.' },
-  ready_for_pickup: { title: '📦 Ready for Pickup', body: 'Your order is ready and waiting for a driver.' },
-  driver_assigned: { title: '🚗 Driver Assigned', body: 'A driver has been assigned to your delivery.' },
-  picked_up: { title: '✅ Order Picked Up', body: 'Your driver has picked up your order.' },
-  out_for_delivery: { title: '🚚 On the Way!', body: 'Your order is out for delivery.' },
-  delivered: { title: '🎉 Delivered!', body: 'Your DapperDriver order has been delivered. Enjoy!' },
-  completed: { title: '🎉 Order Complete!', body: 'Your DapperDriver order is complete. Enjoy!' },
-  cancelled: { title: '❌ Order Cancelled', body: 'Your order has been cancelled.' },
+  confirmed: { title: 'Order Confirmed!', body: 'Your DapperDriver order has been confirmed.' },
+  preparing: { title: 'Boutique is Preparing', body: 'The boutique is preparing your items.' },
+  ready_for_pickup: { title: 'Ready for Pickup', body: 'Your order is ready and waiting for a driver.' },
+  driver_assigned: { title: 'Driver Assigned', body: 'A driver has been assigned to your delivery.' },
+  picked_up: { title: 'Order Picked Up', body: 'Your driver has picked up your order.' },
+  out_for_delivery: { title: 'On the Way!', body: 'Your order is out for delivery.' },
+  delivered: { title: 'Delivered!', body: 'Your DapperDriver order has been delivered. Enjoy!' },
+  completed: { title: 'Order Complete!', body: 'Your DapperDriver order is complete. Enjoy!' },
+  cancelled: { title: 'Order Cancelled', body: 'Your order has been cancelled.' },
 };
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -841,7 +841,7 @@ async function createOrder({
   // a new order exists without staring at the orders screen.
   supabaseAdmin.from('boutiques').select('fcm_token, user_id').eq('id', boutiqueId).single()
     .then(({ data: boutiqueRow }) => {
-      const title = '🛍️ New Order Received!';
+      const title = 'New Order Received!';
       const body = `You have a new order (${orderItems.length} item${orderItems.length !== 1 ? 's' : ''}). Please confirm within 10 minutes.`;
       const tokens = [boutiqueRow?.fcm_token].filter(Boolean);
       if (tokens.length > 0) {
@@ -1151,11 +1151,11 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
   let notif = STATUS_NOTIFICATIONS[newStatus];
   // Override picked_up message for pickup orders
   if (newStatus === 'picked_up' && isPickup) {
-    notif = { title: '✅ Order Picked Up', body: 'Your order has been picked up' };
+    notif = { title: 'Order Picked Up', body: 'Your order has been picked up' };
   }
   // Pickup orders aren't "waiting for a driver" — the customer collects them in person.
   if (newStatus === 'ready_for_pickup' && isPickup) {
-    notif = { title: '🎉 Ready for Pickup!', body: 'Your order is ready to collect at the boutique.' };
+    notif = { title: 'Ready for Pickup!', body: 'Your order is ready to collect at the boutique.' };
   }
   if (notif) {
     const tokens = [
@@ -1188,12 +1188,12 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
   // affect them — with push deferred, these rows ARE the boutique's notifications.
   // (Live probe: 0 of the last 268 notification rows went to a boutique.)
   const BOUTIQUE_STATUS_COPY = {
-    cancelled: { title: '❌ Order Cancelled', body: 'An order was cancelled. Any held stock has been restored.' },
+    cancelled: { title: 'Order Cancelled', body: 'An order was cancelled. Any held stock has been restored.' },
     picked_up: isPickup
-      ? { title: '📦 Order Collected', body: 'The customer collected their pickup order.' }
-      : { title: '📦 Order Picked Up', body: 'The driver picked up the order — it\'s on its way to the customer.' },
-    delivered: { title: '✅ Order Delivered', body: 'The order was delivered. Earnings were added to your balance.' },
-    completed: { title: '✅ Order Completed', body: 'The pickup order is complete. Earnings were added to your balance.' },
+      ? { title: 'Order Collected', body: 'The customer collected their pickup order.' }
+      : { title: 'Order Picked Up', body: 'The driver picked up the order — it\'s on its way to the customer.' },
+    delivered: { title: 'Order Delivered', body: 'The order was delivered. Earnings were added to your balance.' },
+    completed: { title: 'Order Completed', body: 'The pickup order is complete. Earnings were added to your balance.' },
   };
   const bNotif = BOUTIQUE_STATUS_COPY[newStatus];
   if (bNotif && order.boutiques?.user_id) {

@@ -307,7 +307,7 @@ router.post(
                 .insert({
                   user_id: payoutRecord.recipient_id,
                   type: 'payout_sent',
-                  title: '💸 Payout Sent',
+                  title: 'Payout Sent',
                   body: `Your payout of $${parseFloat(payoutRecord.amount).toFixed(2)} has been sent to your bank account.`,
                   data: { payout_id: payoutId },
                   is_read: false,

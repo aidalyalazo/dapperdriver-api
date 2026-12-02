@@ -101,7 +101,7 @@ async function notifyAvailableDrivers({ orderId, cityId }) {
 
   return sendMulticast({
     tokens,
-    title: '🚗 New Delivery Available!',
+    title: 'New Delivery Available!',
     body:  'A new DapperDriver order is ready for pickup nearby.',
     data:  { orderId, type: 'new_order' },
   });
@@ -123,7 +123,7 @@ async function sendPayoutNotification({ recipientId, recipientType, amount }) {
 
   return sendSingle({
     token: data.fcm_token,
-    title: '💰 Payout Sent!',
+    title: 'Payout Sent!',
     body:  `$${amount.toFixed(2)} has been transferred to your account.`,
     data:  { recipientId, recipientType, type: 'payout' },
   });
