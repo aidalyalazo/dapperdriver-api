@@ -370,6 +370,10 @@ async function _syncProducts(integrationId) {
           // Not listed yet. A colour (or product) with nothing to sell is not
           // worth a listing; it is imported by a later sync once it has stock.
           if (l.stock <= 0) { tally.soldOutNotListed++; continue; }
+          // No usable price in the store (missing or 0): `fields.price` is only
+          // the 0.01 placeholder, and a NEW listing must never go on sale at one
+          // cent. Left out; a later sync imports it once the store has a price.
+          if (l.priceKnown !== true) { tally.noPriceNotListed = (tally.noPriceNotListed || 0) + 1; continue; }
 
           // Adopt a matching manual product if one exists (by SKU/name), else
           // insert. Prevents duplicate listings.
@@ -478,7 +482,8 @@ async function _syncProducts(integrationId) {
       + `${tally.soldOutNotListed} sold out (not listed), ${tally.colorsWithoutPhoto} colours without a photo (not listed), `
       + `${tally.retired} retired, ${tally.deletedByAdmin} previously deleted by an admin, `
       + `${tally.photosRefreshed || 0} photo sets refreshed, ${tally.pricesRefreshed || 0} prices refreshed`
-      + (tally.mixedPricesLeftAlone ? `, ${tally.mixedPricesLeftAlone} with differently-priced sizes (price left alone)` : ''));
+      + (tally.mixedPricesLeftAlone ? `, ${tally.mixedPricesLeftAlone} with differently-priced sizes (price left alone)` : '')
+      + (tally.noPriceNotListed ? `, ${tally.noPriceNotListed} with no price in the store (not listed)` : ''));
   } catch (e) {
     // A failed fetch must be LOUD: record it on the row (admin-visible, with
     // partial tallies so a half-populated catalog is explained) and rethrow —

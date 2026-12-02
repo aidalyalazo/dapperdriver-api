@@ -332,7 +332,12 @@ router.get(
     // city_id — the same field the broadcast targets. Fall back to all-cities when the driver
     // has no city_id set (don't blank the feed for un-geotagged drivers).
     const { data: drv } = await supabaseAdmin
-      .from('drivers').select('city_id').eq('user_id', req.userId).maybeSingle();
+      .from('drivers').select('city_id, is_approved').eq('user_id', req.userId).maybeSingle();
+    // Anyone can sign up as a driver, so the open-order feed is only for drivers
+    // the operator has approved — the same rule the accept path enforces (blocks
+    // on an explicit is_approved=false only). An unapproved driver gets an empty
+    // feed rather than an error, so the app's dashboard still loads.
+    if (drv && drv.is_approved === false) return res.json({ deliveries: [] });
     let query = supabaseAdmin
       .from('orders')
       .select('*, order_items(*), boutiques!orders_boutique_id_fkey(name, logo_url, address)')
@@ -371,6 +376,10 @@ router.get(
         // Revealed on the assigned feed after a driver accepts. (SEC-1)
         delivery_notes: null,
         notes: null,
+        // Never needed to decide on a delivery, and each is a key to something
+        // else: the customer's account id (→ their profile) and the payment id.
+        shopper_id: null,
+        stripe_payment_intent_id: null,
         boutique_name: d.boutiques?.name || 'Store',
         boutique_logo: d.boutiques?.logo_url || null,
         boutique_address: d.boutiques?.address || null,

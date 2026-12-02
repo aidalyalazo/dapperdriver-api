@@ -618,38 +618,11 @@ router.post(
   })
 );
 
-/**
- * GET /api/v1/integrations/products/:productId/stock
- * Get live stock count from the integrated platform for a product.
- * Used when shopper views a product to show real-time availability.
- */
-router.get(
-  '/products/:productId/stock',
-  asyncHandler(async (req, res) => {
-    const { productId } = req.params;
-
-    const { data: mapping } = await supabaseAdmin
-      .from('integration_product_map')
-      .select('integration_id, boutique_integrations(platform)')
-      .eq('dapper_product_id', productId)
-      .single();
-
-    if (!mapping) return res.json({ stock: null, synced: false });
-
-    const platform = mapping.boutique_integrations?.platform;
-    let liveStock = null;
-
-    try {
-      if (platform === 'shopify') {
-        liveStock = await shopify.getLiveStock(productId);
-      }
-      // Square stock check would go here
-    } catch (e) {
-      console.warn('[Integrations] Live stock check failed:', e.message);
-    }
-
-    res.json({ stock: liveStock, platform, synced: liveStock !== null });
-  })
-);
+// GET /integrations/products/:productId/stock was removed on Dec 2 2026. It
+// needed no login, so anyone could make the server call a boutique's Shopify
+// store on demand — and each call overwrote the listing's stock with the WHOLE
+// Shopify product's total (wrong for one-listing-per-colour, and it skipped the
+// record of sales the store has not confirmed yet). Nothing in the app, the
+// admin panel or the site called it; the scheduled sync keeps stock current.
 
 module.exports = router;

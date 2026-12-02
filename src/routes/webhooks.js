@@ -39,6 +39,17 @@ router.post(
         return res.json({ received: true });
       }
 
+      // ── Tip PI guard ───────────────────────────────────────────────────────
+      // A tip is a separate charge that carries the order's id (metadata.type
+      // 'tip', see POST /orders/:id/tip). Its success or failure says nothing
+      // about the ORDER's own payment, so it must never reach the order branches
+      // below: a declined tip marked a delivered order 'failed' (its earnings
+      // dropped out of cash-out), and a tip paid during delivery marked a
+      // not-yet-captured order 'paid'. The tip route itself records the tip.
+      if (piMeta.type === 'tip' && event.type.startsWith('payment_intent.')) {
+        return res.json({ received: true });
+      }
+
       switch (event.type) {
 
         // ── Payment authorized (manual-capture flow) ──────────────────────
@@ -57,21 +68,65 @@ router.post(
 
           console.log(`[WEBHOOK] PI authorized — amount_capturable: $${(pi.amount_capturable / 100).toFixed(2)}, order: ${orderId}`);
 
-          // Mark payment as authorized (pre-auth hold on card).
+          // Mark payment as authorized (pre-auth hold on card) — unless the order
+          // is ALREADY cancelled. One guarded write, so there is no gap between
+          // "check the status" and "mark it authorised" for a cancel to slip into.
           // payment_confirmed_at is set only on the transition to 'paid', not here.
-          await supabaseAdmin
+          const { data: marked } = await supabaseAdmin
             .from('orders')
             .update({ payment_status: 'authorized' })
-            .eq('id', orderId);
+            .eq('id', orderId)
+            .neq('status', 'cancelled')
+            .select('status');
+          const pendingOrder = (marked || [])[0];
+
+          if (!pendingOrder) {
+            // Nothing was marked. If that is because the order is cancelled (it
+            // timed out or was cancelled while the payment sheet was still open),
+            // this is a hold on an order nothing will ever deliver or capture.
+            const { data: late } = await supabaseAdmin
+              .from('orders')
+              .select('status, payment_status')
+              .eq('id', orderId)
+              .maybeSingle();
+            // 'refund_pending' belongs to the timeout job (orderTimeoutProcessor):
+            // within 2 minutes it releases the hold itself, then marks the order
+            // refunded, gives its stock back and tells the shopper. Leave it be.
+            // Any other cancelled order has no job looking at its hold — release
+            // it here. Checked against the PaymentIntent's live state, so a
+            // re-delivered old event does nothing.
+            if (late?.status === 'cancelled' && late.payment_status !== 'refund_pending') {
+              try {
+                const live = await stripe.paymentIntents.retrieve(pi.id);
+                if (live.status === 'requires_capture') {
+                  await stripe.paymentIntents.cancel(pi.id);
+                  console.warn(`[WEBHOOK] Order ${orderId} was already cancelled — released the late payment hold (${pi.id})`);
+                  await notifyAdmins({
+                    type: 'late_hold_released',
+                    title: '⚠️ Payment hold released on a cancelled order',
+                    body: `A card was authorised for order ${orderId} after the order had already been cancelled. The hold was released automatically — the customer was not charged, but may believe the order went through.`,
+                    data: { order_id: orderId, payment_intent: pi.id },
+                  }).catch(() => {});
+                }
+              } catch (e) {
+                // Someone else may have released it between our look and our try.
+                const now = await stripe.paymentIntents.retrieve(pi.id).catch(() => null);
+                if (!now || now.status !== 'canceled') {
+                  console.error(`[WEBHOOK] Could not release the late hold on cancelled order ${orderId}:`, e.message);
+                  await notifyAdmins({
+                    type: 'late_hold_release_failed',
+                    title: '🔴 Hold on a cancelled order could NOT be released',
+                    body: `A card was authorised for order ${orderId} after it was cancelled, and releasing the hold failed: ${e.message}. Cancel PaymentIntent ${pi.id} in Stripe.`,
+                    data: { order_id: orderId, payment_intent: pi.id },
+                  }).catch(() => {});
+                }
+              }
+            }
+            break;
+          }
 
           // Advance order from 'pending' → 'confirmed'
-          const { data: pendingOrder } = await supabaseAdmin
-            .from('orders')
-            .select('status')
-            .eq('id', orderId)
-            .single();
-
-          if (pendingOrder?.status === 'pending') {
+          if (pendingOrder.status === 'pending') {
             await orderService.updateOrderStatus({
               orderId,
               newStatus: 'confirmed',
@@ -142,27 +197,22 @@ router.post(
           const orderId = pi.metadata?.order_id;
           if (!orderId) break;
 
+          // A declined card does NOT end the checkout: the payment sheet stays
+          // open and the shopper can try another card on the SAME PaymentIntent.
+          // This used to cancel the order (and release its stock) on the first
+          // decline, so a second card then authorised a hold on a cancelled order
+          // while the app showed success. Now the order stays open: record the
+          // failure only while it is still unpaid, and let the existing paths end
+          // it — the app cancels when the sheet is dismissed, and the abandoned
+          // sweep cancels (and voids) anything still unpaid after 15 minutes.
+          // Guarded so a late or out-of-order failure event can never overwrite
+          // an order that has since been authorised, paid, refunded or cancelled.
           await supabaseAdmin
             .from('orders')
             .update({ payment_status: 'failed' })
-            .eq('id', orderId);
-
-          await orderService.updateOrderStatus({
-            orderId,
-            newStatus: 'cancelled',
-            actorId:   'stripe-webhook',
-          }).catch(() => {}); // order may already be cancelled
-          // Decision A (additive): release holds on payment failure
-          try {
-            const failedPi = event.data.object;
-            const failedOrderId = failedPi.metadata?.order_id;
-            if (failedOrderId) {
-              const { releaseHoldsForOrder } = require('../services/tryOnInventoryService');
-              await releaseHoldsForOrder(failedOrderId);
-            }
-          } catch (holdErr) {
-            console.error('[WEBHOOK] Hold release error on payment_failed:', holdErr.message);
-          }
+            .eq('id', orderId)
+            .eq('status', 'pending')
+            .eq('payment_status', 'pending');
           break;
         }
 

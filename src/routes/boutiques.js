@@ -298,9 +298,17 @@ router.patch(
         const st = normalizeState(addr?.state);
         if (st) updates.state = st;
         if (addr?.city) {
-          const { data: city } = await supabaseAdmin
-            .from('cities').select('id').ilike('name', `${addr.city.trim()}%`).maybeSingle();
-          if (city?.id) updates.city_id = city.id;
+          // Only FILL IN a missing city. Once a boutique belongs to a city, an
+          // address edit must not move it to another one: the city decides
+          // whether the boutique is open for orders (city pause) and its tax.
+          // Moving a boutique is an admin action.
+          const { data: mine } = await supabaseAdmin
+            .from('boutiques').select('city_id').eq('user_id', req.userId).maybeSingle();
+          if (mine && !mine.city_id) {
+            const { data: city } = await supabaseAdmin
+              .from('cities').select('id').ilike('name', `${addr.city.trim()}%`).maybeSingle();
+            if (city?.id) updates.city_id = city.id;
+          }
         }
       } catch (e) {
         console.warn('[BOUTIQUE] address state/city derivation skipped:', e.message);

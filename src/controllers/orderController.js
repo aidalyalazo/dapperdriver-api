@@ -298,6 +298,15 @@ const getOrder = asyncHandler(async (req, res) => {
       const dn = (shopper?.display_name || '').trim();
       order.customer_name = dn ? dn.split(/\s+/)[0] : 'Customer';
     }
+    // The driver's live position is for tracking a delivery in progress. Once
+    // the order is over, a past customer or boutique must not be able to keep
+    // reading where the driver is now (the driver's name, vehicle and plate
+    // stay, for the order record).
+    if (order.drivers && ['delivered', 'completed', 'cancelled'].includes(order.status)) {
+      order.drivers.current_lat = null;
+      order.drivers.current_lng = null;
+      order.drivers.last_location_at = null;
+    }
     // A driver can no longer see the delivery address once the order is done.
     if (role === 'driver' && ['delivered', 'completed'].includes(order.status)) {
       order.delivery_address = null;
@@ -363,6 +372,16 @@ const updateStatus = [
         .maybeSingle();
       if (!boutique || boutique.id !== order.boutique_id) {
         return res.status(403).json({ error: 'Forbidden' });
+      }
+      // On a DELIVERY order the boutique's part ends at ready_for_pickup: the
+      // hand-over, the delivery and "delivered" (which captures the customer's
+      // card and makes the earnings withdrawable) belong to the driver. Without
+      // this a boutique could mark its own order picked up → out for delivery →
+      // delivered once a driver had accepted it. Pickup orders are unchanged
+      // (the boutique confirms the customer's pickup and completes the order).
+      if (order.fulfillment_type !== 'pickup'
+          && ['picked_up', 'out_for_delivery', 'delivered', 'completed'].includes(status)) {
+        return res.status(403).json({ error: 'Only the driver can update a delivery order after it is ready for pickup.' });
       }
     }
 
