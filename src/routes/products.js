@@ -52,11 +52,19 @@ router.get(
       .from('products')
       .select(
         `id, name, price, compare_price, images, category, colors, sizes, stock, size_inventory, status, source, boutique_id, description, tags, total_sold, material_composition, created_at,
-         boutiques(id, name, logo_url, logo_initials, city_id, style_tags)`,
+         boutiques${boutique_id ? '' : '!inner'}(id, name, logo_url, logo_initials, city_id, style_tags)`,
         { count: 'exact' }
       )
       .eq('status', 'active')
       .order('created_at', { ascending: false });
+
+    // Shopper feeds (Home, Search, For You — any list NOT scoped to one
+    // boutique) show only boutiques that are live. A boutique still waiting for
+    // approval (or suspended) can already add listings; they were shown to
+    // shoppers here although an order from that boutique is refused. A list
+    // scoped to ONE boutique is left as it was: the boutique's own lookbook
+    // tagging screen loads its listings through this route.
+    if (!boutique_id) query = query.eq('boutiques.status', 'active');
 
     if (wantOnSale) {
       query = query.range(0, 999); // fetch the full catalog, then JS-filter to on-sale

@@ -82,13 +82,19 @@ app.use(cors({
 }));
 
 // ── Rate Limiting ──────────────────────────────────────────────────────────
-app.use(rateLimit({
+// Per IP address, two separate counts. READS (GET): the boutique and driver
+// home screens refresh every 30 seconds (5 and 4 requests each), so the old
+// single limit of 200 was used up by one open screen in about ten minutes and
+// every later request was refused. Everything that is not a GET (saving a
+// card, tips, promo checks, support tickets …) keeps the limit of 200.
+const globalLimit = {
   windowMs: 15 * 60 * 1000, // 15 minutes
-  max: 200,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Too many requests, please try again later.' },
-}));
+};
+app.use(rateLimit({ ...globalLimit, max: 2000, skip: (req) => req.method !== 'GET' }));
+app.use(rateLimit({ ...globalLimit, max: 200, skip: (req) => req.method === 'GET' }));
 
 // ── Stripe Webhook (raw body MUST come before express.json) ───────────────
 app.use('/webhooks', webhookRoutes);

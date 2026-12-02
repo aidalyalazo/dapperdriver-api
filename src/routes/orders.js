@@ -433,7 +433,11 @@ router.post(
     // Store driver rating on the order (in notes JSON)
     const existingNotes = order.notes ? (typeof order.notes === 'string' ? (() => { try { return JSON.parse(order.notes); } catch { return { text: order.notes }; } })() : order.notes) : {};
     if (existingNotes.driver_rating != null) {
-      throw Object.assign(new Error('You have already rated this delivery'), { status: 409 });
+      // Already rated: nothing is changed, and it is answered as a success.
+      // The app sends the tip and the rating together; a refusal here was
+      // shown to the shopper as "your card was not charged" after the tip
+      // HAD been charged.
+      return res.json({ success: true, already_rated: true, rating: existingNotes.driver_rating });
     }
     const updatedNotes = {
       ...existingNotes,

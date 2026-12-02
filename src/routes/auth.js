@@ -7,6 +7,21 @@ const { validate } = require('../middleware/validate');
 const { supabaseAdmin } = require('../config/supabase');
 const { createClient } = require('@supabase/supabase-js');
 
+// The app signs in straight to Supabase with the email exactly as typed, so the
+// address saved at sign-up must be the address the person typed. The default
+// normalizeEmail() also removed dots and "+tags" (jane.doe@gmail.com was saved
+// as janedoe@gmail.com), which made the account impossible to sign in to.
+// Lower-casing only — nothing else is rewritten.
+const KEEP_EMAIL_AS_TYPED = {
+  gmail_remove_dots: false,
+  gmail_remove_subaddress: false,
+  gmail_convert_googlemaildotcom: false,
+  outlookdotcom_remove_subaddress: false,
+  yahoo_remove_subaddress: false,
+  icloud_remove_subaddress: false,
+  yandex_convert_yandexru: false,
+};
+
 // Strict rate limiter for credential endpoints — 10 attempts per 15 minutes per IP
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -40,7 +55,7 @@ router.post(
   '/register',
   authLimiter,
   [
-    body('email').isEmail().normalizeEmail().withMessage('Valid email is required'),
+    body('email').isEmail().normalizeEmail(KEEP_EMAIL_AS_TYPED).withMessage('Valid email is required'),
     body('password').isLength({ min: 8 }).withMessage('Password must be at least 8 characters'),
     body('role').isIn(['shopper', 'boutique', 'driver']).withMessage('role must be shopper, boutique, or driver'),
     body('full_name').notEmpty().withMessage('full_name is required'),
@@ -203,7 +218,7 @@ router.post(
   '/login',
   authLimiter,
   [
-    body('email').isEmail().normalizeEmail(),
+    body('email').isEmail().normalizeEmail(KEEP_EMAIL_AS_TYPED),
     body('password').notEmpty(),
     validate,
   ],
@@ -272,7 +287,7 @@ router.post('/logout', authenticate, asyncHandler(async (req, res) => {
 router.post(
   '/forgot-password',
   authLimiter,
-  [body('email').isEmail().normalizeEmail(), validate],
+  [body('email').isEmail().normalizeEmail(KEEP_EMAIL_AS_TYPED), validate],
   asyncHandler(async (req, res) => {
     // H9: FRONTEND_URL was unset/localhost in prod, dead-ending the reset link.
     // Default to the hosted reset page (web/reset-password.html on dapperdriver.com).

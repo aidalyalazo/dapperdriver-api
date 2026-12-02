@@ -299,9 +299,28 @@ router.get(
     const { data, error } = await q;
     if (error) throw new Error(error.message);
 
+    // The customer's FIRST NAME only (never the full name, phone or email),
+    // and in this list only while the delivery is in progress. The driver's
+    // delivery screen reads customer_name from this list and showed "Customer"
+    // for everyone because it was never filled in here.
+    const OVER = ['delivered', 'completed', 'cancelled'];
+    const firstName = {};
+    const shopperIds = [...new Set((data || [])
+      .filter((d) => !OVER.includes(d.status) && d.shopper_id)
+      .map((d) => d.shopper_id))];
+    if (shopperIds.length) {
+      const { data: shoppers } = await supabaseAdmin
+        .from('shoppers').select('user_id, display_name').in('user_id', shopperIds);
+      for (const s of shoppers || []) {
+        const dn = (s.display_name || '').trim();
+        if (dn) firstName[s.user_id] = dn.split(/\s+/)[0];
+      }
+    }
+
     // Flatten boutique info into each delivery
     const deliveries = (data || []).map(d => ({
       ...d,
+      customer_name: (!OVER.includes(d.status) && firstName[d.shopper_id]) || 'Customer',
       // Privacy: once an order is delivered/completed the driver must no longer
       // retain the customer's home address (matches orderController.js + the
       // hosted privacy policy). Active deliveries still need it for navigation.
@@ -460,6 +479,9 @@ router.patch(
   ],
   asyncHandler(async (req, res) => {
     const driverId = await getDriverId(req.userId);
+    // A login with no driver record owns no delivery. Without this, "no driver
+    // record" and "order has no driver yet" compared as equal below.
+    if (!driverId) return res.status(404).json({ error: 'Order not found or not assigned to you' });
     const { orderId } = req.params;
 
     // Ownership check

@@ -287,6 +287,14 @@ router.patch(
     }
     const updates = mapped;
 
+    // A store name that is sent but blank is never a real edit. The Store Info
+    // screen sends every field on SAVE; when its first load failed, every field
+    // is blank, and that save wiped the name, description, phone, address and
+    // return policy. Refuse the whole save.
+    if ('name' in updates && !String(updates.name ?? '').trim()) {
+      return res.status(400).json({ error: 'Store name cannot be blank. Close this screen, open it again and retry.' });
+    }
+
     // M10: same-state enforcement reads boutiques.state and origin tax reads
     // boutiques.city_id — but the portal only ever saved the address JSON, so
     // both stayed NULL for self-service boutiques until an admin hand-fixed
@@ -504,12 +512,35 @@ router.patch(
       return res.status(422).json({ error: `source must be one of: ${VALID_SOURCES.join(', ')}` });
     }
 
+    // `source` is not editable: it records where a listing came from, and the
+    // store sync relies on it. (The app never sends it.)
     const allowed = ['name', 'description', 'price', 'compare_price', 'cost', 'category', 'images',
-                     'stock', 'sizes', 'colors', 'tags', 'sku', 'source', 'status',
+                     'stock', 'sizes', 'colors', 'tags', 'sku', 'status',
                      'material_composition', 'variant_stock'];
     const updates = Object.fromEntries(
       Object.entries(req.body).filter(([k]) => allowed.includes(k))
     );
+
+    // Same rule as creating a listing: a price must be above zero.
+    if ('price' in updates && !(Number(updates.price) > 0)) {
+      return res.status(422).json({ error: 'price must be > 0' });
+    }
+
+    // A listing linked to the boutique's own store (Shopify): its sizes and
+    // stock come from that store and are rewritten on every sync. The edit
+    // screen always sends its own copy of them, which replaced the store's
+    // numbers until the next sync. For a linked listing those four fields are
+    // left as they are; everything else on the screen still saves.
+    // (Shopify only: it is the one sync that rewrites sizes as well as stock.)
+    const { data: storeLink } = await supabaseAdmin
+      .from('integration_product_map')
+      .select('dapper_product_id, boutique_integrations!inner(platform)')
+      .eq('dapper_product_id', req.params.productId)
+      .eq('boutique_integrations.platform', 'shopify')
+      .limit(1);
+    if (storeLink && storeLink.length) {
+      for (const k of ['stock', 'sizes', 'colors', 'variant_stock']) delete updates[k];
+    }
 
     const { data, error } = await supabaseAdmin
       .from('products')
