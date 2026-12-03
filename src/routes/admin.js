@@ -1324,7 +1324,8 @@ router.patch(
 
 /**
  * GET /api/v1/admin/boutiques/:id/media
- * Returns logo, campaign_images, and hotspot count for a boutique.
+ * Returns logo, dashboard image (logo_bg), lookbook images (campaign_images),
+ * and hotspot count for a boutique.
  */
 router.get(
   '/boutiques/:id/media',
@@ -1336,7 +1337,7 @@ router.get(
     const [boutiqueRes, hotspotRes] = await Promise.all([
       supabaseAdmin
         .from('boutiques')
-        .select('id, name, logo_url, campaign_images, campaign_image_fit')
+        .select('id, name, logo_url, logo_bg, campaign_images, campaign_image_fit')
         .eq('id', boutiqueId)
         .single(),
       supabaseAdmin
@@ -1357,29 +1358,45 @@ router.get(
 
 /**
  * PATCH /api/v1/admin/boutiques/:id/media
- * Admin override: update logo_url, campaign_images (array of public URLs),
- * or campaign_image_fit (url -> { focal_x, focal_y, fit }) for any boutique.
- * Body: { logo_url?, campaign_images?, campaign_image_fit? }
+ * Admin override: update logo_url, logo_bg, campaign_images (array of public
+ * URLs), or campaign_image_fit (url -> { focal_x, focal_y, fit }) for any
+ * boutique.
+ *
+ * Two different things, shown in two different places in the shopper app:
+ *   logo_bg          the DASHBOARD image: the large photo on the boutique's
+ *                    card on the home screen (one image, or null for none)
+ *   campaign_images  the LOOKBOOK: the photo strip on the boutique's own page
+ * Body: { logo_url?, logo_bg?, campaign_images?, campaign_image_fit? }
  */
 router.patch(
   '/boutiques/:id/media',
   [param('id').isUUID()],
   validate,
   asyncHandler(async (req, res) => {
-    const allowed = ['logo_url', 'campaign_images', 'campaign_image_fit'];
+    const allowed = ['logo_url', 'logo_bg', 'campaign_images', 'campaign_image_fit'];
     const updates = Object.fromEntries(
       Object.entries(req.body).filter(([k]) => allowed.includes(k))
     );
 
     if (Object.keys(updates).length === 0) {
-      return res.status(400).json({ error: 'Nothing to update. Allowed: logo_url, campaign_images, campaign_image_fit' });
+      return res.status(400).json({ error: 'Nothing to update. Allowed: logo_url, logo_bg, campaign_images, campaign_image_fit' });
+    }
+
+    // The app loads the dashboard image as a picture, so it is a web address
+    // or nothing.
+    if ('logo_bg' in updates) {
+      const v = updates.logo_bg;
+      if (v === null || v === '') updates.logo_bg = null;
+      else if (typeof v !== 'string' || v.length > 2048 || !/^https?:\/\/\S+$/i.test(v.trim())) {
+        return res.status(400).json({ error: 'logo_bg must be an image web address (http/https) or null' });
+      } else updates.logo_bg = v.trim();
     }
 
     const { data, error } = await supabaseAdmin
       .from('boutiques')
       .update({ ...updates, updated_at: new Date().toISOString() })
       .eq('id', req.params.id)
-      .select('id, name, logo_url, campaign_images, campaign_image_fit')
+      .select('id, name, logo_url, logo_bg, campaign_images, campaign_image_fit')
       .single();
 
     if (error) throw new Error(error.message);
