@@ -19,7 +19,9 @@
  *   - a product with one colour (or none) is a single listing;
  *   - a product with several colours yields one listing per colour, and ONLY
  *     for colours the merchant has given their own photo — a colour without a
- *     photo is left out until one is assigned in Shopify.
+ *     photo is left out until one is assigned in Shopify;
+ *   - EXCEPT when no colour of the product has a photo of its own at all: then
+ *     every colour is listed and they share the product's photos.
  * This also removes two hazards of a size × colour grid on one listing: a
  * combination Shopify does not sell being orderable against total stock, and
  * the app opening on a sold-out default pair.
@@ -104,7 +106,10 @@ function classifyOptions(sp) {
       && o.values.every((v) => SIZE_VALUE.test(v))) || null;
   }
   const colorPositions = options.filter((o) => !size || o.position !== size.position).map((o) => o.position);
-  return { sizePosition: size ? size.position : null, colorPositions };
+  // True when every option on the colour axis is NAMED as a colour-type option
+  // (Color, Shade, Print …) — not just "whatever is not the size".
+  const colorNamed = colorPositions.length > 0 && colorPositions.every((p) => named.has(p));
+  return { sizePosition: size ? size.position : null, colorPositions, colorNamed };
 }
 
 function variantQuantity(v) {
@@ -242,7 +247,7 @@ function mapShopifyProduct(sp, opts = {}) {
   const title = clean(sp.title);
   const tags = parseTags(sp.tags);
   const description = htmlToText(sp.body_html);
-  const { sizePosition, colorPositions } = classifyOptions(sp);
+  const { sizePosition, colorPositions, colorNamed } = classifyOptions(sp);
 
   // Group variants by colour, in Shopify's order. Colours are matched on a
   // normalised key, so "Off White" / "Off white" / "BROWN." / "BROWN" are one
@@ -266,6 +271,15 @@ function mapShopifyProduct(sp, opts = {}) {
 
   const listings = [];
   const excludedColors = [];
+  // The merchant has not given ANY colour a photo of its own (no photo is
+  // assigned to exactly one colour). Nothing tells the colours apart, so
+  // instead of leaving the whole product out, every colour is listed and they
+  // share the photos — a shopper may see another colour's photo on a listing
+  // (owner's decision, Dec 3 2026). As soon as one colour gets its own photo in
+  // Shopify the stricter rule below applies again to all of them. Only for an
+  // axis the store itself NAMES as a colour: an unnamed axis could be a length
+  // or a second size, which must not turn into separate listings this way.
+  const noColourPhotos = split && colorNamed && !imageOwners.some((o) => o.tagged);
 
   for (const g of groups) {
     const externalProductId = g.key ? `${sp.id}${COLOR_ID_SEPARATOR}${g.key}` : String(sp.id);
@@ -279,7 +293,7 @@ function mapShopifyProduct(sp, opts = {}) {
       // A colour is listed only when the merchant gave it a photo of its own:
       // one tagged to this colour and to no other.
       const own = allImages.filter((img, i) => imageOwners[i].tagged && imageOwners[i].owner === g.key);
-      if (!own.length) { excludedColors.push(g.color); continue; }
+      if (!own.length && !noColourPhotos) { excludedColors.push(g.color); continue; }
       // Its own photos first, then the follow-up shots that belong to it and
       // any photo shared by every colour — never another colour's photo.
       const rest = allImages.filter((img, i) => {
@@ -289,6 +303,9 @@ function mapShopifyProduct(sp, opts = {}) {
         return o.owner === g.key || o.owner === null;
       });
       images = [...own, ...visible(rest)];
+      // Still nothing to show (a product with no photos, or every photo hidden
+      // or assigned to other colours): a colour is never listed without a photo.
+      if (!images.length) { excludedColors.push(g.color); continue; }
     } else {
       // One colour: every photo is this listing's, but lead with the one(s) the
       // merchant assigned to its variants — that is the photo their own site
