@@ -243,7 +243,7 @@ async function _syncProducts(integrationId) {
     for (let from = 0; ; from += 1000) {
       const { data: rows, error: readErr } = await supabaseAdmin
         .from('integration_product_map')
-        .select('external_product_id, dapper_product_id, products(status, stock, variant_stock, source, images, price, compare_price)')
+        .select('external_product_id, dapper_product_id, products(status, stock, variant_stock, source, images, price, compare_price, keep_own_photos)')
         .eq('integration_id', integrationId)
         .order('id')
         .range(from, from + 999);
@@ -312,9 +312,11 @@ async function _syncProducts(integrationId) {
             // (source 'shopify'): a photo the merchant adds, removes, reorders
             // or assigns to a colour shows up here on the next sync. A manual
             // listing that was linked to the store keeps its own curated photos.
+            // So does any listing marked keep_own_photos (migration 041): its
+            // photos were set by hand on our side and are left alone.
             const cur = existing.products || {};
             const freshImages = (l.fields && Array.isArray(l.fields.images)) ? l.fields.images : null;
-            if (cur.source === 'shopify' && freshImages && freshImages.length
+            if (cur.source === 'shopify' && cur.keep_own_photos !== true && freshImages && freshImages.length
                 && JSON.stringify(freshImages) !== JSON.stringify(cur.images || [])) {
               variantFields.images = freshImages;
               tally.photosRefreshed = (tally.photosRefreshed || 0) + 1;

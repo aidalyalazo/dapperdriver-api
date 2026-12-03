@@ -1811,3 +1811,10 @@ CREATE INDEX IF NOT EXISTS integration_stock_adjustments_by_order
   ON integration_stock_adjustments (order_id);
 
 ALTER TABLE integration_stock_adjustments ENABLE ROW LEVEL SECURITY;
+
+
+-- ── Migration 041 — per-listing "keep our photos" mark ───────────────────────
+-- (written Dec 3 2026; idempotent. Run BEFORE deploying the sync code that reads it.)
+
+ALTER TABLE products
+  ADD COLUMN IF NOT EXISTS keep_own_photos boolean NOT NULL DEFAULT false;
