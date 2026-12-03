@@ -1423,6 +1423,163 @@ router.delete(
   })
 );
 
+// ── Lookbook product tags (admin tags products on a boutique's lookbook photo) ─
+// Same table the boutique's own in-app tagging screen writes
+// (product_image_hotspots); the shopper app lists a photo's tagged products
+// through GET /api/v1/hotspots?image_url=…
+
+const HOTSPOT_SELECT = `id, image_url, x_percent, y_percent, label, created_at,
+  tagged_product:tagged_product_id ( id, name, price, images, status, stock )`;
+
+// The lookbook list holds plain addresses (older rows: { url }).
+const lookbookUrls = (campaignImages) => (Array.isArray(campaignImages) ? campaignImages : [])
+  .map((c) => (typeof c === 'string' ? c : c && c.url))
+  .filter((u) => typeof u === 'string' && u);
+
+/**
+ * GET /api/v1/admin/boutiques/:id/hotspots?image_url=…
+ * Tags on this boutique's photos (all, or one photo's), with the tagged listing.
+ */
+router.get(
+  '/boutiques/:id/hotspots',
+  [param('id').isUUID()],
+  validate,
+  asyncHandler(async (req, res) => {
+    let query = supabaseAdmin
+      .from('product_image_hotspots')
+      .select(HOTSPOT_SELECT)
+      .eq('boutique_id', req.params.id)
+      .order('created_at', { ascending: true });
+    if (typeof req.query.image_url === 'string' && req.query.image_url) {
+      query = query.eq('image_url', req.query.image_url);
+    }
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    res.json({ hotspots: data || [] });
+  })
+);
+
+/**
+ * GET /api/v1/admin/boutiques/:id/tag-products?q=…
+ * This boutique's ACTIVE listings whose name contains q (up to 25) — the picker
+ * for tagging. Empty q returns the newest 25. Only active listings, like the
+ * boutique's own in-app picker: the shopper app lists every tagged product.
+ */
+router.get(
+  '/boutiques/:id/tag-products',
+  [param('id').isUUID()],
+  validate,
+  asyncHandler(async (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 80) : '';
+    let query = supabaseAdmin
+      .from('products')
+      .select('id, name, price, status, stock, images')
+      .eq('boutique_id', req.params.id)
+      .eq('status', 'active')
+      .order('created_at', { ascending: false })
+      .limit(25);
+    // q is matched literally: the pattern's own wildcards are escaped.
+    if (q) query = query.ilike('name', `%${q.replace(/[\\%_]/g, (ch) => `\\${ch}`)}%`);
+    const { data, error } = await query;
+    if (error) throw new Error(error.message);
+    res.json({
+      products: (data || []).map((p) => ({
+        id: p.id, name: p.name, price: p.price, status: p.status, stock: p.stock,
+        image: Array.isArray(p.images) && p.images.length ? p.images[0] : null,
+      })),
+    });
+  })
+);
+
+/**
+ * POST /api/v1/admin/boutiques/:id/hotspots
+ * Tag one of the boutique's listings on one of its LOOKBOOK photos.
+ * Body: { image_url, tagged_product_id, x_percent, y_percent }
+ */
+router.post(
+  '/boutiques/:id/hotspots',
+  [param('id').isUUID(), body('tagged_product_id').isUUID()],
+  validate,
+  asyncHandler(async (req, res) => {
+    const boutiqueId = req.params.id;
+    const { image_url } = req.body;
+    // Ids are stored in lower case; compare and save them that way.
+    const tagged_product_id = String(req.body.tagged_product_id).toLowerCase();
+    // A number, or a plain number as text ("12.5") — never '', true, [] …,
+    // which Number() would quietly turn into 0 or 1.
+    const pct = (v) => (typeof v === 'number' ? v
+      : (typeof v === 'string' && /^\d{1,3}(\.\d+)?$/.test(v.trim()) ? Number(v) : NaN));
+    const x = pct(req.body.x_percent);
+    const y = pct(req.body.y_percent);
+    if (typeof image_url !== 'string' || !image_url) {
+      return res.status(400).json({ error: 'image_url is required' });
+    }
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 100 || y < 0 || y > 100) {
+      return res.status(400).json({ error: 'x_percent and y_percent must be numbers between 0 and 100' });
+    }
+
+    const { data: boutique, error: boutErr } = await supabaseAdmin
+      .from('boutiques').select('id, campaign_images').eq('id', boutiqueId).single();
+    if (boutErr || !boutique) return res.status(404).json({ error: 'Boutique not found' });
+    // Only a photo that is in the SAVED lookbook can be tagged — a tag on any
+    // other address would never be shown.
+    if (!lookbookUrls(boutique.campaign_images).includes(image_url)) {
+      return res.status(400).json({ error: 'That photo is not in this boutique\'s saved lookbook. Save the lookbook first.' });
+    }
+
+    const { data: product, error: prodErr } = await supabaseAdmin
+      .from('products').select('id, name, status').eq('id', tagged_product_id).eq('boutique_id', boutiqueId).single();
+    if (prodErr || !product) return res.status(400).json({ error: 'That listing does not belong to this boutique' });
+    // The shopper app lists every tagged product, so a draft, removed or
+    // sold-out listing must not be tagged.
+    if (product.status !== 'active') return res.status(400).json({ error: 'Only an active listing can be tagged' });
+
+    const { data: existing, error: existErr } = await supabaseAdmin
+      .from('product_image_hotspots')
+      .select('id, tagged_product_id')
+      .eq('boutique_id', boutiqueId)
+      .eq('image_url', image_url);
+    if (existErr) throw new Error(existErr.message);
+    if ((existing || []).some((h) => h.tagged_product_id === tagged_product_id)) {
+      return res.status(409).json({ error: 'That listing is already tagged on this photo' });
+    }
+    if ((existing || []).length >= 20) {
+      return res.status(400).json({ error: 'Maximum of 20 tags per photo reached' });
+    }
+
+    const { data, error } = await supabaseAdmin
+      .from('product_image_hotspots')
+      .insert({ boutique_id: boutiqueId, image_url, tagged_product_id, x_percent: x, y_percent: y, label: null })
+      .select(HOTSPOT_SELECT)
+      .single();
+    if (error) throw new Error(error.message);
+    logAdminAction(req, { action: 'boutique.lookbook_tag_add', targetType: 'boutique', targetId: boutiqueId, detail: { hotspot_id: data.id, product_id: tagged_product_id, product: product.name, image_url } });
+    res.status(201).json({ hotspot: data });
+  })
+);
+
+/**
+ * DELETE /api/v1/admin/boutiques/:id/hotspots/:hotspotId
+ * Remove ONE tag. It must belong to this boutique.
+ */
+router.delete(
+  '/boutiques/:id/hotspots/:hotspotId',
+  [param('id').isUUID(), param('hotspotId').isUUID()],
+  validate,
+  asyncHandler(async (req, res) => {
+    const { data, error } = await supabaseAdmin
+      .from('product_image_hotspots')
+      .delete()
+      .eq('id', req.params.hotspotId)
+      .eq('boutique_id', req.params.id)
+      .select('id, tagged_product_id, image_url');
+    if (error) throw new Error(error.message);
+    if (!data || data.length === 0) return res.status(404).json({ error: 'Tag not found for this boutique' });
+    logAdminAction(req, { action: 'boutique.lookbook_tag_remove', targetType: 'boutique', targetId: req.params.id, detail: { hotspot_id: data[0].id, product_id: data[0].tagged_product_id, image_url: data[0].image_url } });
+    res.json({ deleted: data.length });
+  })
+);
+
 // ── Editorial Content Management ─────────────────────────────────────────────
 
 /**
