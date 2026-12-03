@@ -6,6 +6,10 @@ const { validate } = require('../middleware/validate');
 const { supabaseAdmin } = require('../config/supabase');
 const { stripe } = require('../config/stripe');
 const { logAdminAction } = require('../utils/adminAudit');
+const {
+  NOTICE_KEY, NOTICE_MAX, NOTICE_MAX_LEN, checkNoticeList,
+  readStoredNotices, setLiveNotices, forgetLiveNotices,
+} = require('../utils/shopperNotices');
 
 // All admin routes require authentication and admin role
 router.use(authenticate);
@@ -432,6 +436,83 @@ router.patch(
     invalidateSetting(req.params.key);
 
     res.json(data);
+  })
+);
+
+// ── Shopper notices ──────────────────────────────────────────────────────────
+// Short messages shown to shoppers in the app, each with its own on/off switch
+// ("Orders placed after 3 pm are delivered the next day"). One platform_settings
+// row; see utils/shopperNotices.js. Words only — no order rule changes.
+
+/**
+ * GET /api/v1/admin/shopper-notices
+ * → { notices: [{ id, text, active }], updated_at, max, max_length }
+ */
+router.get(
+  '/shopper-notices',
+  asyncHandler(async (req, res) => {
+    const stored = await readStoredNotices();
+    res.json({ ...stored, max: NOTICE_MAX, max_length: NOTICE_MAX_LEN });
+  })
+);
+
+/**
+ * PUT /api/v1/admin/shopper-notices
+ * Body: { notices: [{ id?, text, active }], if_updated_at? } — the WHOLE list,
+ * in display order. `if_updated_at` is the `updated_at` the panel last loaded:
+ * when the saved list has changed since (another tab or device), nothing is
+ * written and 409 comes back with the current list.
+ * Saves, reads the row back, and only then answers.
+ */
+router.put(
+  '/shopper-notices',
+  asyncHandler(async (req, res) => {
+    const sent = req.body && typeof req.body === 'object' ? req.body : {};
+    const checked = checkNoticeList(sent.notices);
+    if (checked.error) return res.status(400).json({ error: checked.error });
+
+    const before = await readStoredNotices();
+
+    if ('if_updated_at' in sent) {
+      const theirs = sent.if_updated_at == null ? null : Date.parse(sent.if_updated_at);
+      const ours = before.updated_at == null ? null : Date.parse(before.updated_at);
+      if (Number.isNaN(theirs) || theirs !== ours) {
+        return res.status(409).json({
+          error: 'The notices were changed somewhere else since this page loaded. Nothing was saved.',
+          ...before, max: NOTICE_MAX, max_length: NOTICE_MAX_LEN,
+        });
+      }
+    }
+
+    const { error } = await supabaseAdmin
+      .from('platform_settings')
+      .upsert({
+        key: NOTICE_KEY,
+        value: { notices: checked.notices },
+        description: 'Notices shown to shoppers in the app (managed on the Shopper Notices page)',
+        updated_at: new Date().toISOString(),
+      }, { onConflict: 'key' });
+    if (error) throw new Error(error.message);
+
+    // From here the row may have changed, so the trail is written whatever the
+    // read-back says, and the app is made to read the table afresh.
+    forgetLiveNotices();
+    const on = (list) => list.filter((n) => n.active).map((n) => n.text);
+    logAdminAction(req, {
+      action: 'shopper_notices.update',
+      targetType: 'platform_setting',
+      targetId: NOTICE_KEY,
+      detail: { on_before: on(before.notices), on_now: on(checked.notices), total: checked.notices.length },
+    });
+
+    // A success answer is not proof — read the row back and compare.
+    const after = await readStoredNotices();
+    if (JSON.stringify(after.notices) !== JSON.stringify(checked.notices)) {
+      return res.status(500).json({ error: 'The notices did not save as sent. Reload to see what is stored.' });
+    }
+    setLiveNotices(after.notices);
+
+    res.json({ ...after, max: NOTICE_MAX, max_length: NOTICE_MAX_LEN });
   })
 );
 

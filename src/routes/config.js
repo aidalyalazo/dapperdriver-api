@@ -7,6 +7,7 @@
 const router = require('express').Router();
 const { asyncHandler } = require('../middleware/errorHandler');
 const { getPlatformSettingJson } = require('../utils/platformSettings');
+const { getLiveNotices } = require('../utils/shopperNotices');
 
 /**
  * GET /api/v1/config/fees
@@ -52,6 +53,30 @@ router.get(
         min_cart_value_cents:   tryOnMinCart.amount || 20000,
       },
     });
+  })
+);
+
+/**
+ * GET /api/v1/config/notices
+ * The notices the owner has switched ON in the admin panel, in the owner's
+ * order: { notices: [{ id, text }] }. Empty list when none are on (or the
+ * setting has never been saved). 503 when they cannot be read at all.
+ * Words only — nothing here changes an order.
+ */
+router.get(
+  '/notices',
+  asyncHandler(async (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    let notices;
+    try {
+      notices = await getLiveNotices();
+    } catch (e) {
+      // Could not read them and nothing is remembered: say so. The app keeps
+      // what it already shows instead of treating this as "no notices".
+      console.warn('[config/notices] could not read the notices:', e.message);
+      return res.status(503).json({ error: 'Notices are unavailable right now' });
+    }
+    res.json({ notices });
   })
 );
 
