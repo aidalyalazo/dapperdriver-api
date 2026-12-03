@@ -31,12 +31,19 @@ const DEFAULT_CATEGORY = 'Accessories';
 // plus the Spanish terms Miami boutiques use in product types.
 const ACCESSORY_WORDS = '\\b(accessor\\w*|bags?|purses?|handbags?|clutch(?:es)?|totes?|backpacks?|jewel\\w*|necklaces?|bracelets?|earrings?|rings?|hats?|caps?|beanies?|scarves|scarfs?|belts?|sunglasses|glasses|gloves?|wallets?|watch(?:es)?|socks?|ties?|scrunchies?|headbands?|keychains?|bolsos?|carteras?|aretes|collares|pulseras?|anillos?)\\b';
 
+// Jewelry MATERIALS ("gold filled", "18K gold", "sterling silver"). A jeweller's
+// "Forma 18K Gold Filled Set" names no item word at all, so without this it
+// was filed as a clothing set (and its "Sets" tag said the same). A karat
+// figure counts only next to "gold": "10K Running Set" is not jewelry.
+const JEWELRY_MATERIAL = /\b(gold[\s-]?(?:filled|plated)|\d{1,2}\s?(?:k|kt|ct|karat|carat)\s+(?:(?:white|yellow|rose)\s+)?gold|sterling\s+silver|vermeil)\b/;
+
 const RULES = [
   ['Jumpsuits', /\b(jumpsuits?|rompers?|playsuits?|onesies?|catsuits?|overalls?|enterizos?)\b/g],
 
   // A clothing set / co-ord — but not a jewelry, gift or beauty "set".
   ['Sets', /\b(sets?|co-?ords?|two[\s-]*piece|2[\s-]*(?:pc|piece)|three[\s-]*piece|3[\s-]*(?:pc|piece)|twinsets?|conjuntos?)\b/g,
-    (t) => new RegExp(ACCESSORY_WORDS, '').test(t) || /\b(gift|makeup|brush(es)?|candles?|hair|nails?)\b/.test(t)],
+    (t) => new RegExp(ACCESSORY_WORDS, '').test(t) || /\b(gift|makeup|brush(es)?|candles?|hair|nails?)\b/.test(t)
+      || JEWELRY_MATERIAL.test(t)],
 
   // A "dress shirt" / "dress pant(s)" / "dress top" is NOT a dress.
   ['Dresses', /\b(dress(?:es|y)?|gowns?|vestidos?)\b/g,
@@ -132,6 +139,9 @@ function classifyCategory({ type, title, tags } = {}) {
     if (fromType.length) return { category: fromType[0], matched: true, via: 'type' };
   }
   if (titleCategory) return { category: titleCategory, matched: true, via: 'title' };
+  // A title that names a jewelry material and no clothing item is jewelry,
+  // whatever its tags say ("Sets" on a necklace-and-earring set).
+  if (titleText && JEWELRY_MATERIAL.test(titleText)) return { category: 'Accessories', matched: true, via: 'title' };
   const tagText = prep(Array.isArray(tags) ? tags.join(', ') : tags);
   if (tagText) {
     const c = matchFirst(tagText);
