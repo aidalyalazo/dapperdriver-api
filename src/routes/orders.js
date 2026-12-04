@@ -301,6 +301,51 @@ router.post(
       });
     }
 
+    // An accidental repeat must not charge twice. The app re-sends the same tip after
+    // a timeout or a "could not be confirmed" message, and by then the first tip is
+    // already saved — so the idempotency key below (built on the tip BEFORE this one)
+    // is a new key and Stripe would charge again. orders.tip is one running total and
+    // cannot tell a repeat from a second tip, so ask Stripe what was actually charged:
+    // a tip for THIS order, of THIS amount, on this customer, charged in the last
+    // TIP_REPEAT_MINUTES and not refunded, means this request is the repeat. Answer
+    // success (the tip is already on the order) and charge nothing. list() sees a
+    // just-made charge at once (search() lags — see utils/tipRefund). A different
+    // amount, or the same amount later, is a new tip and is charged as before.
+    // One exception: if the order's tip is still what it was when that charge was
+    // made (metadata.tip_before), the charge was never saved to the order — fall
+    // through, so the unchanged idempotency key returns that SAME charge and the
+    // code below saves it (as it always did for a retry that arrives that early).
+    // The window is a trade-off, and charging a customer twice is the worse mistake:
+    // too short, and a re-send a few minutes after a lost answer is charged again;
+    // too long, and a real second tip of the same amount is silently not charged.
+    // (The lasting fix is a request id from the app, used as the Stripe key.)
+    const TIP_REPEAT_MINUTES = 10;
+    let recent;
+    try {
+      recent = await stripe.paymentIntents.list({
+        customer: customerId,
+        created: { gte: Math.floor(Date.now() / 1000) - TIP_REPEAT_MINUTES * 60 },
+        limit: 100,
+        expand: ['data.latest_charge'],
+      });
+    } catch (e) {
+      // Cannot tell whether this is a repeat → do not charge.
+      console.warn('[ORDER] Tip repeat check failed — not charging:', e.message);
+      return res.status(402).json({ error: 'Could not charge the tip. Please try again.' });
+    }
+    const alreadyCharged = (recent?.data || []).find((pi) =>
+      pi.metadata?.order_id === orderId && pi.metadata?.type === 'tip'
+      && pi.status === 'succeeded' && pi.amount === tipCents
+      // a tip that was charged and then refunded (lost a tip race) is not a tip
+      && !(pi.latest_charge && typeof pi.latest_charge === 'object'
+           && (pi.latest_charge.refunded || pi.latest_charge.amount_refunded > 0)));
+    const notSavedYet = alreadyCharged && alreadyCharged.metadata.tip_before != null
+      && Math.round(Number(alreadyCharged.metadata.tip_before) * 100) === Math.round(oldTip * 100);
+    if (alreadyCharged && !notSavedYet) {
+      console.log(`[ORDER] Repeat tip ignored for order ${orderId}: $${Number(amount).toFixed(2)} already charged (${alreadyCharged.id})`);
+      return res.json({ tip: oldTip, already_tipped: true });
+    }
+
     let tipPi;
     try {
       tipPi = await stripe.paymentIntents.create(
@@ -312,7 +357,8 @@ router.post(
           confirm: true,
           off_session: true,
           description: `Tip for DapperDriver order ${orderId}`,
-          metadata: { order_id: orderId, type: 'tip' },
+          // tip_before: the order's tip when this charge was made (repeat check above)
+          metadata: { order_id: orderId, type: 'tip', tip_before: oldTip.toFixed(2) },
         },
         // Keyed on the order + tip state so a double-tap of the same tip can't
         // charge twice, while a genuinely separate later tip still goes through.

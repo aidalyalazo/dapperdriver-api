@@ -34,8 +34,11 @@ router.get(
       getPlatformSettingJson('try_on_min_cart_value_cents',  { amount: 20000 }),
     ]);
 
-    const baseDelivery = parseFloat(deliveryFee.base || 4.99);
-    const expressPremium = parseFloat(expressFee.premium || 8.0);
+    // Same reading as order creation (orderService: `base || 0`, `premium || 0`), so a
+    // fee the owner sets to 0 is SHOWN as 0 — it used to show $4.99 / $8 while the
+    // order charged nothing. A missing setting still gives the defaults above.
+    const baseDelivery = parseFloat(deliveryFee.base || 0);
+    const expressPremium = parseFloat(expressFee.premium || 0);
     res.json({
       delivery_fee:            baseDelivery,
       express_delivery_fee:    Math.round((baseDelivery + expressPremium) * 100) / 100,

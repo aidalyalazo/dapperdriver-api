@@ -4,6 +4,10 @@ const stripeService = require('../services/stripeService');
 const { supabaseAdmin } = require('../config/supabase');
 const orderService = require('../services/orderService');
 const { notifyAdmins } = require('../utils/adminAlerts');
+// The admin-inbox row notifyAdmins writes PLUS an email to the owner (when
+// RESEND_API_KEY is set) — for the events where money is already at risk and the
+// panel may not be open. Fire-and-forget; never throws.
+const { sendOpsAlert } = require('../utils/opsAlerts');
 
 /**
  * Stripe requires the raw request body to verify webhook signatures.
@@ -231,6 +235,11 @@ router.post(
               .update({ payment_status: 'refunded', refunded_at: new Date().toISOString() })
               .eq('stripe_payment_intent_id', pi)
               .neq('payment_status', 'refunded')
+              // 'refund_pending' = orderTimeoutProcessor is reversing this cancelled
+              // order and made this refund itself. It stamps 'refunded' and THEN puts
+              // the stock back and tells the shopper; stamping it from here first made
+              // it skip both.
+              .neq('payment_status', 'refund_pending')
               .select('id, order_number, status, driver_id, driver_paid, driver_earnings, tip');
             // POLICY GUARD (M27): a FULL refund issued from the Stripe dashboard
             // bypasses the API's refund policy (driver fee+tip never refunded; the
@@ -305,11 +314,18 @@ router.post(
           // Leave 'refund_pending' alone: that marks an order the timeout job
           // still has to finish (mark refunded + give its stock back). Stamping
           // 'cancelled' over it would hide the order from that job.
+          // Leave 'pending' / 'failed' alone too: this event also fires when an
+          // abandoned checkout's PaymentIntent is cancelled (by the app's cancel or
+          // the 15-minute sweep) — a card that was never authorised. Stamping
+          // 'cancelled' on those made them indistinguishable from an authorised
+          // hold that was voided, so they showed up as cancelled orders
+          // (orderService.paymentNeverAuthorised relies on this).
           await Promise.resolve(supabaseAdmin
             .from('orders')
             .update({ payment_status: 'cancelled' })
             .eq('id', orderId)
-            .neq('payment_status', 'refund_pending'))
+            .neq('payment_status', 'refund_pending')
+            .not('payment_status', 'in', '("pending","failed")'))
             .catch(() => {});
           // Cancel the order itself if it's still open — this also restores the
           // inventory that was decremented at order creation (fn_restore_order_stock
@@ -381,6 +397,16 @@ router.post(
               .catch(() => {});
           }
           console.error('[WEBHOOK] ⚠️ Payout FAILED:', payout.id, 'Payout record:', payoutId);
+          // This used to be a log line only — nobody was told. A failed bank payout
+          // means a boutique/driver is waiting on money that bounced.
+          sendOpsAlert({
+            type: 'payout_failed',
+            title: '🚨 Bank payout failed',
+            body: `Stripe payout ${payout.id} ($${((payout.amount || 0) / 100).toFixed(2)}) failed` +
+                  `${payout.failure_message ? `: ${payout.failure_message}` : ''}. ` +
+                  `Check the recipient's bank details in Stripe${payoutId ? ` (payout record ${payoutId})` : ''}.`,
+            data: { stripe_payout_id: payout.id, payout_id: payoutId || null, amount: payout.amount, failure_code: payout.failure_code || null },
+          });
           break;
         }
 
@@ -400,7 +426,7 @@ router.post(
             .eq('stripe_payment_intent_id', piId)
             .maybeSingle();
           if (!order) break; // not an order PI
-          await notifyAdmins({
+          sendOpsAlert({
             type: 'chargeback',
             title: '⚠️ Chargeback filed',
             body: `Dispute on order ${order.id} for $${Number(order.total_amount).toFixed(2)}. ` +
@@ -419,7 +445,7 @@ router.post(
         case 'transfer.reversed': {
           const transfer = event.data.object;
           console.warn('[WEBHOOK] Transfer reversed:', transfer.id, 'amount:', transfer.amount_reversed);
-          await notifyAdmins({
+          sendOpsAlert({
             type: 'transfer_reversed',
             title: '⚠️ Payout transfer reversed',
             body: `Stripe transfer ${transfer.id} was reversed ($${(transfer.amount_reversed / 100).toFixed(2)}). ` +

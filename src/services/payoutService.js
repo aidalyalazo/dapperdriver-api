@@ -126,16 +126,45 @@ async function cashOut({ recipientId, recipientType }) {
     // Transfer failed — release the claimed orders so the balance is withdrawable
     // again. No payout row was created, so there's nothing to mark failed.
     const released = await releaseClaim();
+    // sendOpsAlert = the admin-inbox row plus an email to the owner (when
+    // RESEND_API_KEY is set). Fire-and-forget; never throws.
+    const { sendOpsAlert } = require('../utils/opsAlerts');
     if (!released) {
       // CRITICAL: orders are still flipped paid=true but NO money was sent — the
       // recipient would be silently shorted. Surface for manual correction.
-      const { notifyAdmins } = require('../utils/adminAlerts');
-      await notifyAdmins({
+      sendOpsAlert({
         type: 'payout_release_failed',
         title: '🔴 Payout release FAILED — orders stuck paid, no transfer',
         body: `${recipientType} ${recipientId}: Stripe transfer failed AND the claim release failed. Orders ${claimedIds.join(', ')} are marked paid but were NOT paid out ($${total.toFixed(2)}). Set ${paidCol}=false on them manually so the balance is withdrawable again.`,
         data: { recipient_id: recipientId, recipient_type: recipientType, order_ids: claimedIds, amount: total },
-      }).catch(() => {});
+      });
+    }
+    // A failed cash-out used to leave no trace but a log line: the boutique/driver saw
+    // "try again" and nobody else knew. Record it where the admin Payouts page reads
+    // failures, and tell the owner. The table (migration 026/037) may not exist yet —
+    // the insert is tolerant: a missing table is one warning, never a crash, and the
+    // alert below goes out either way. recipient_id is the auth user id, as on payouts.
+    try {
+      const r = await supabaseAdmin.from('payout_failures').insert({
+        recipient_id:   recipientId,
+        recipient_type: recipientType,
+        amount:         total,
+        order_ids:      claimedIds,
+        error_message:  String(err.message || err.code || 'unknown error').slice(0, 500),
+        attempted_at:   new Date().toISOString(),
+      });
+      if (r && r.error) console.warn('[PAYOUT] could not record the failed cash-out (run migration 026/037 if payout_failures is missing):', r.error.message);
+    } catch (e) {
+      console.warn('[PAYOUT] could not record the failed cash-out:', e?.message);
+    }
+    if (released) {
+      sendOpsAlert({
+        type: 'payout_failed',
+        title: `🚨 Cash-out failed — $${total.toFixed(2)} to ${recipientType}`,
+        body: `${recipientType} ${recipientId} tried to cash out $${total.toFixed(2)} (${claimedIds.length} order${claimedIds.length === 1 ? '' : 's'}) and the Stripe transfer failed: ${err.message}. Their balance was put back so they can try again. ` +
+              `${err.code === 'balance_insufficient' || /insufficient/i.test(err.message || '') ? 'The platform Stripe balance is too low — funds from recent orders are probably still settling.' : 'Check their Stripe Connect account.'}`,
+        data: { recipient_id: recipientId, recipient_type: recipientType, order_ids: claimedIds, amount: total, code: err.code || null },
+      });
     }
     // Log the raw Stripe error for debugging, but NEVER surface it to the
     // driver/boutique — it can include internal detail and test-card hints. Map
@@ -179,13 +208,12 @@ async function cashOut({ recipientId, recipientType }) {
   if (!payout) {
     // Money moved + orders are correctly marked paid (no double-pay risk), but the
     // audit record didn't persist. Alert so it can be reconciled against Stripe.
-    const { notifyAdmins } = require('../utils/adminAlerts');
-    await notifyAdmins({
+    require('../utils/opsAlerts').sendOpsAlert({
       type: 'payout_record_missing',
       title: '🟠 Payout transferred but record failed to save',
       body: `${recipientType} ${recipientId}: $${total.toFixed(2)} transferred (${transfer.id}) but the payouts row failed to insert. Reconcile manually — orders ${claimedIds.join(', ')} are paid.`,
       data: { recipient_id: recipientId, recipient_type: recipientType, transfer_id: transfer.id, amount: total, order_ids: claimedIds },
-    }).catch(() => {});
+    });
   }
 
   // Stamp the payout id onto the orders it covers (best-effort traceability).

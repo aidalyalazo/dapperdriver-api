@@ -77,6 +77,32 @@ const STATUS_NOTIFICATIONS = {
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
+ * "Payment was never authorised" — an abandoned checkout, not an order.
+ *
+ * The order row is created BEFORE the payment sheet, so a shopper who closes the
+ * sheet leaves a row behind (cancelled by the app, or by the 15-minute sweep). An
+ * order cannot leave 'pending' without an authorised payment (the gate in
+ * updateOrderStatus), so only a 'pending' or 'cancelled' row can be one of these, and
+ * its payment_status then never left 'pending' / 'failed' (declined card). Every
+ * state below is only reachable once the card WAS authorised: 'authorized' / 'paid'
+ * (Stripe webhooks, the sweeps' heal), 'cancelled' (an authorised hold that was
+ * voided), 'refund_pending' / 'refunded' (the timeout and refund paths). Anything
+ * else — including NULL — counts as never authorised.
+ *
+ * Known gaps, by design (both err towards SHOWING an order):
+ *  - between the card being authorised and Stripe's webhook landing (normally a second
+ *    or two) a paid order still reads as never authorised;
+ *  - abandoned checkouts cancelled BEFORE the payment_intent.canceled webhook stopped
+ *    stamping 'cancelled' on them (routes/webhooks.js) carry 'cancelled' and so still
+ *    read as authorised — as would one the boutique-timeout pg_cron marked 'refund_pending'.
+ */
+const AUTHORISED_PAYMENT_STATES = ['authorized', 'paid', 'cancelled', 'refund_pending', 'refunded'];
+function paymentNeverAuthorised(order) {
+  return ['pending', 'cancelled'].includes(order?.status)
+    && !AUTHORISED_PAYMENT_STATES.includes(order?.payment_status);
+}
+
+/**
  * Calculate estimated delivery time based on boutique hours + active queue depth.
  *
  * Rules:
@@ -836,31 +862,11 @@ async function createOrder({
       .catch((e) => console.warn('[ORDER] Failed to record promo redemption:', e.message));
   }
 
-  // Notify boutique (non-critical — don't await). G1: ALWAYS write the in-app
-  // notification row — with push deferred, this row is how the boutique learns
-  // a new order exists without staring at the orders screen.
-  supabaseAdmin.from('boutiques').select('fcm_token, user_id').eq('id', boutiqueId).single()
-    .then(({ data: boutiqueRow }) => {
-      const title = 'New Order Received!';
-      const body = `You have a new order (${orderItems.length} item${orderItems.length !== 1 ? 's' : ''}). Please confirm within 10 minutes.`;
-      const tokens = [boutiqueRow?.fcm_token].filter(Boolean);
-      if (tokens.length > 0) {
-        sendOrderNotification({ tokens, title, body, orderId: order.id })
-          .catch((e) => console.warn('[ORDER] Boutique notification failed:', e.message));
-      }
-      if (boutiqueRow?.user_id) {
-        return supabaseAdmin.from('notifications').insert({
-          user_id: boutiqueRow.user_id,
-          type: 'new_order',
-          title,
-          body,
-          data: { order_id: order.id },
-          is_read: false,
-          sent_push: tokens.length > 0,
-        });
-      }
-    })
-    .then(() => {}, (e) => console.warn('[ORDER] boutique new-order notification failed:', e?.message));
+  // The boutique is NOT told here. This row exists before the payment sheet opens,
+  // so an alert at this point also fired for checkouts that were never paid — and the
+  // order could not be started yet anyway (payment gate). The "New Order Received"
+  // alert is sent once, when the payment is authorised and the order becomes
+  // 'confirmed' — see updateOrderStatus.
 
   return order;
 }
@@ -966,6 +972,27 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
   if (newStatus === 'cancelled') {
     updateQuery = updateQuery.eq('status', order.status);
   }
+  // The same once-only rule for the two moves around a paid order waiting on the
+  // boutique. pending → confirmed can arrive twice (two Stripe webhooks, or a webhook
+  // and the abandoned-checkout sweep's heal) and must alert the boutique once.
+  // confirmed → preparing races the no-response sweep's cancel
+  // (jobs/boutiqueNoResponseSweep.js): without the guard, a boutique tapping
+  // "Accept & Prepare" on the status it had read would un-cancel an order whose card
+  // hold is already being released.
+  // And for every other move (ready_for_pickup, picked_up, out_for_delivery,
+  // delivered, completed): the write only lands if the order is still in the status
+  // this call read. Without it a driver's "delivered" that had read the order a
+  // moment before an admin "Failed delivery" cancel turned the cancelled row back to
+  // delivered and captured the card after everyone had been told "not charged".
+  // (The driver claim above has its own, stricter guard.)
+  const guardedMove = newStatus !== 'cancelled' && !(newStatus === 'driver_assigned' && driverId);
+  if (guardedMove) {
+    updateQuery = updateQuery.eq('status', order.status);
+  }
+  // Cancelling a checkout that was never paid for (see paymentNeverAuthorised): the
+  // boutique never had this as an order, so it gets no cancel push and no in-app row
+  // further down. Judged on the row as it was BEFORE this cancel.
+  let unpaidCheckout = newStatus === 'cancelled' && paymentNeverAuthorised(order);
   let { data: updated, error: updateErr } = await updateQuery.select().maybeSingle();
 
   if (updateErr) throw Object.assign(new Error(updateErr.message), { status: 400 });
@@ -987,6 +1014,7 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
     // It advanced instead (e.g. confirmed → preparing). The caller may already
     // have voided the payment, so the cancel still has to win — as it always
     // did — but only once: guard again on the status it has NOW.
+    unpaidCheckout = paymentNeverAuthorised(current);
     ({ data: updated, error: updateErr } = await supabaseAdmin.from('orders')
       .update(updatePayload).eq('id', orderId).eq('status', current.status).select().maybeSingle());
     if (updateErr) throw Object.assign(new Error(updateErr.message), { status: 400 });
@@ -995,6 +1023,20 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
       if (again && again.status === 'cancelled') return again;
       throw Object.assign(new Error('This order changed while it was being cancelled. Please try again.'), { status: 409 });
     }
+  }
+  if (!updated && guardedMove) {
+    // The guarded write matched nothing: the order moved after we read it.
+    const { data: current } = await supabaseAdmin
+      .from('orders').select('*').eq('id', orderId).maybeSingle();
+    if (!current) throw Object.assign(new Error('Order not found'), { status: 404 });
+    // Someone else made this same move a moment ago and sent its alerts. Nothing left to do.
+    if (current.status === newStatus) return current;
+    throw Object.assign(
+      new Error(current.status === 'cancelled'
+        ? 'This order was cancelled and can no longer be processed.'
+        : `This order is already ${String(current.status).replace(/_/g, ' ')}.`),
+      { status: 409 }
+    );
   }
   if (!updated) {
     // No row matched the guard → another driver already took it.
@@ -1029,6 +1071,9 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
       try {
         const pi = await stripe.paymentIntents.retrieve(order.stripe_payment_intent_id);
         if (pi.status === 'requires_capture') {
+          // A live hold means the card WAS authorised, whatever the row said
+          // (the webhook may not have landed yet) — this is a real cancelled order.
+          unpaidCheckout = false;
           await stripe.paymentIntents.cancel(pi.id);
           await supabaseAdmin.from('orders')
             .update({ payment_status: 'cancelled' }).eq('id', orderId);
@@ -1095,21 +1140,23 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
         // #5: the order is delivered but payment is still 'authorized' — it will NEVER
         // pay out (cashOut requires payment_status='paid') and no job retries the
         // capture. Alert admins to capture/refund manually instead of losing it silently.
-        require('../utils/adminAlerts').notifyAdmins({
+        // sendOpsAlert = the same admin-inbox row plus an email to the owner (when
+        // RESEND_API_KEY is set): money is at risk and the panel may not be open.
+        require('../utils/opsAlerts').sendOpsAlert({
           type: 'capture_failed_at_delivery',
           title: '🔴 Payment NOT captured at delivery — money at risk',
           body: `Order ${String(orderId).slice(0, 8)} is marked ${newStatus} but its payment is still authorized (capture did not settle) — it will NOT pay out until captured. Capture or refund it manually in Stripe.`,
           data: { order_id: orderId, boutique_id: order.boutique_id, payment_intent: order.stripe_payment_intent_id },
-        }).catch(() => {});
+        });
       }
     } catch (e) {
       console.error('[ORDER] Payment capture on delivery/completion FAILED:', e.message);
-      require('../utils/adminAlerts').notifyAdmins({
+      require('../utils/opsAlerts').sendOpsAlert({
         type: 'capture_failed_at_delivery',
         title: '🔴 Payment capture threw at delivery — money at risk',
         body: `Order ${String(orderId).slice(0, 8)} is marked ${newStatus} but capturing its payment threw: ${e.message}. It will NOT pay out until resolved. Capture or refund manually in Stripe.`,
         data: { order_id: orderId, boutique_id: order.boutique_id, payment_intent: order.stripe_payment_intent_id },
-      }).catch(() => {});
+      });
     }
 
     // Refresh the shopper's denormalized lifetime stats (best-effort; never blocks
@@ -1160,7 +1207,10 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
   if (notif) {
     const tokens = [
       order.shoppers?.fcm_token,
-      order.boutiques?.fcm_token,
+      // No cancel push to the boutique for a checkout that was never paid for. And at
+      // 'confirmed' this copy is the shopper's ("Your order has been confirmed") —
+      // the boutique gets its own "New Order Received" alert below instead.
+      (unpaidCheckout || newStatus === 'confirmed') ? null : order.boutiques?.fcm_token,
       order.drivers?.fcm_token,
     ].filter(Boolean);
 
@@ -1196,7 +1246,8 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
     completed: { title: 'Order Completed', body: 'The pickup order is complete. Earnings were added to your balance.' },
   };
   const bNotif = BOUTIQUE_STATUS_COPY[newStatus];
-  if (bNotif && order.boutiques?.user_id) {
+  // An abandoned checkout was never the boutique's order: no "Order Cancelled" row.
+  if (bNotif && order.boutiques?.user_id && !unpaidCheckout) {
     supabaseAdmin.from('notifications').insert({
       user_id:   order.boutiques.user_id,
       type:      `order_${newStatus}`,
@@ -1206,6 +1257,33 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
       is_read:   false,
       sent_push: !!order.boutiques?.fcm_token,
     }).then(() => {}, (e) => console.warn('[ORDER] boutique in-app notification failed:', e?.message));
+  }
+
+  // The boutique's "new order" alert. Sent HERE — the moment the payment is authorised
+  // and the order becomes theirs to start — not at checkout, where it also fired for
+  // orders that were never paid. Once per order: only the caller whose guarded
+  // pending → confirmed write landed gets this far. Delivery and pickup alike. The
+  // in-app row is always written; it is how the boutique learns of the order when
+  // push is not set up on their phone. (If nobody starts it: boutiqueNoResponseSweep.)
+  if (newStatus === 'confirmed') {
+    const title = 'New Order Received!';
+    const body = `A new paid ${isPickup ? 'pickup ' : ''}order${order.order_number ? ` (${order.order_number})` : ''} is waiting. Open it and tap Accept & Prepare to start.`;
+    const boutiqueTokens = [order.boutiques?.fcm_token].filter(Boolean);
+    if (boutiqueTokens.length > 0) {
+      sendOrderNotification({ tokens: boutiqueTokens, title, body, orderId })
+        .catch((e) => console.warn('[ORDER] Boutique notification failed:', e.message));
+    }
+    if (order.boutiques?.user_id) {
+      supabaseAdmin.from('notifications').insert({
+        user_id:   order.boutiques.user_id,
+        type:      'new_order',
+        title,
+        body,
+        data:      { order_id: orderId },
+        is_read:   false,
+        sent_push: boutiqueTokens.length > 0,
+      }).then(() => {}, (e) => console.warn('[ORDER] boutique new-order notification failed:', e?.message));
+    }
   }
 
   return updated;
@@ -1366,8 +1444,30 @@ async function listOrders({ shopperId, boutiqueId, driverId, status, page = 1, l
     // Explicit ?status=pending tab → only the paid ones.
     query = query.in('payment_status', ['authorized', 'paid']);
   } else if (boutiqueId && !status) {
-    // Default queue → everything except UNPAID pending.
-    query = query.or('status.neq.pending,payment_status.in.(authorized,paid)');
+    // Default queue → everything except UNPAID pending, and except checkouts that
+    // were cancelled without ever being paid for (see paymentNeverAuthorised) — the
+    // boutique was showing those as cancelled orders.
+    query = query.or(
+      'and(status.neq.pending,status.neq.cancelled),' +
+      'payment_status.in.(authorized,paid),' +
+      'and(status.eq.cancelled,payment_status.in.(cancelled,refund_pending,refunded))'
+    );
+  } else if (boutiqueId && status === 'cancelled') {
+    // Cancelled tab → only orders whose payment had been authorised.
+    query = query.in('payment_status', AUTHORISED_PAYMENT_STATES);
+  }
+
+  // The SHOPPER's list leaves out never-paid checkouts too: an abandoned payment sheet
+  // was showing as a "Cancelled" order, and one still open as "Pending — waiting for
+  // boutique confirmation". Only 'pending' / 'cancelled' rows can be one, so every
+  // other status is untouched. (Single-order fetch and admin lists are unchanged.)
+  if (shopperId && !status) {
+    query = query.or(
+      'and(status.neq.pending,status.neq.cancelled),' +
+      `payment_status.in.(${AUTHORISED_PAYMENT_STATES.join(',')})`
+    );
+  } else if (shopperId && (status === 'pending' || status === 'cancelled')) {
+    query = query.in('payment_status', AUTHORISED_PAYMENT_STATES);
   }
 
   const { data, error, count } = await query;
@@ -1395,4 +1495,12 @@ module.exports = {
   assignDriver,
   getOrder,
   listOrders,
+  paymentNeverAuthorised,
+  AUTHORISED_PAYMENT_STATES,
+  // Boutique-hours timezone helpers, shared with jobs/boutiqueNoResponseSweep.js so
+  // "is the boutique open" is read one way everywhere.
+  boutiqueTimezone,
+  STATE_TZ,
+  partsInTz,
+  utcFromWallClock,
 };

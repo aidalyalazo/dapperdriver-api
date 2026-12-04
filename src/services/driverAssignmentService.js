@@ -1,5 +1,5 @@
 const { supabaseAdmin } = require('../config/supabase');
-const { sendOrderNotification, notifyAvailableDrivers } = require('./fcmService');
+const { sendOrderNotification } = require('./fcmService');
 
 // Statuses that count against a driver's active-order capacity.
 const ACTIVE_ORDER_STATUSES = ['driver_assigned', 'picked_up', 'out_for_delivery'];
@@ -259,22 +259,12 @@ async function assignDriverToOrder(order, driver, boutiqueLat, boutiqueLng) {
 
 /**
  * Broadcast order notification to ALL approved drivers in the city,
- * regardless of online/offline status, using notifyAvailableDrivers from fcmService.
+ * regardless of online/offline status — ONE push per device.
  */
 async function broadcastToAllDrivers(orderId, cityId) {
-  // Look up city name for fcmService (it queries by city name)
-  const { data: city } = await Promise.resolve(supabaseAdmin
-    .from('cities')
-    .select('name')
-    .eq('id', cityId)
-    .single())
-    .catch(() => ({ data: null }));
-
-  if (city?.name) {
-    await notifyAvailableDrivers({ orderId, cityId });
-  }
-
-  // Also send push directly to ALL drivers in city (online + offline) using fcm_token
+  // This used to send twice: once through fcmService.notifyAvailableDrivers and once
+  // directly below, to the same drivers — every driver's phone buzzed twice for one
+  // order. One send now, and a token that sits on two driver rows is sent once.
   const { data: drivers } = await Promise.resolve(supabaseAdmin
     .from('drivers')
     .select('fcm_token')
@@ -284,7 +274,7 @@ async function broadcastToAllDrivers(orderId, cityId) {
     .catch(() => ({ data: [] }));
 
   if (drivers && drivers.length > 0) {
-    const tokens = drivers.map((d) => d.fcm_token).filter(Boolean);
+    const tokens = [...new Set(drivers.map((d) => d.fcm_token).filter(Boolean))];
     if (tokens.length > 0) {
       await sendOrderNotification({
         tokens,
@@ -307,12 +297,27 @@ async function broadcastAvailableOrder(orderId) {
   try {
     const { data: order } = await Promise.resolve(supabaseAdmin
       .from('orders')
-      .select('id, status, city_id')
+      .select('id, status, city_id, boutique_id')
       .eq('id', orderId)
       .single())
       .catch(() => ({ data: null }));
-    if (!order || order.status !== 'ready_for_pickup' || !order.city_id) return;
-    await broadcastToAllDrivers(orderId, order.city_id);
+    if (!order || order.status !== 'ready_for_pickup') return;
+    // orders.city_id is the DELIVERY address's city and is NULL when that is a suburb
+    // with no cities row (Coral Gables, Hialeah, Miami Beach…). Returning here meant no
+    // driver was ever alerted for those orders. The driver collects from the boutique,
+    // so alert the drivers of the BOUTIQUE's city instead.
+    let cityId = order.city_id;
+    if (!cityId && order.boutique_id) {
+      const { data: boutique } = await Promise.resolve(supabaseAdmin
+        .from('boutiques')
+        .select('city_id')
+        .eq('id', order.boutique_id)
+        .single())
+        .catch(() => ({ data: null }));
+      cityId = boutique?.city_id || null;
+    }
+    if (!cityId) return;
+    await broadcastToAllDrivers(orderId, cityId);
   } catch (e) {
     console.warn('[DRIVER ASSIGN] broadcastAvailableOrder failed:', e.message);
   }

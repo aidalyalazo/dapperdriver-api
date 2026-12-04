@@ -928,7 +928,7 @@ router.delete(
     // and physical goods are still moving.
     const [activeOrders, activeSessions] = await Promise.all([
       supabaseAdmin.from('orders')
-        .select('id', { count: 'exact', head: true })
+        .select('id, status, payment_status, stripe_payment_intent_id')
         .eq('shopper_id', userId)
         .in('status', ['pending', 'confirmed', 'preparing', 'ready_for_pickup',
                        'driver_assigned', 'picked_up', 'out_for_delivery']),
@@ -938,7 +938,29 @@ router.delete(
         .in('status', ['booked', 'pickup_pending', 'en_route', 'arrived', 'in_home', 'returning']),
     ]);
 
-    if ((activeOrders.count || 0) > 0 || (activeSessions.count || 0) > 0) {
+    // A 'pending' order whose payment was never authorised is an abandoned checkout
+    // (the order row is created BEFORE the payment sheet; the 15-minute sweep cancels
+    // it) — no money and no goods are moving, so it must not block deletion. Same test
+    // as the order lists. Because that test cannot see a card authorised a moment ago
+    // (Stripe's webhook not landed yet), such an order is checked against Stripe
+    // itself, and still blocks if it is really paid or if Stripe cannot be asked.
+    const { paymentNeverAuthorised } = require('../services/orderService');
+    let blockingOrders = 0;
+    for (const o of (activeOrders.data || [])) {
+      if (!paymentNeverAuthorised(o)) { blockingOrders++; continue; }
+      if (!o.stripe_payment_intent_id) continue; // no payment was ever started
+      try {
+        const { stripe } = require('../config/stripe');
+        const pi = await stripe.paymentIntents.retrieve(o.stripe_payment_intent_id);
+        // authorised, captured, or still being decided (bank check / 3-D Secure open)
+        if (['requires_capture', 'succeeded', 'processing', 'requires_action'].includes(pi.status)) blockingOrders++;
+      } catch (e) {
+        console.warn('[ACCOUNT] could not check an unpaid order before deletion:', o.id, e.message);
+        blockingOrders++;
+      }
+    }
+
+    if (blockingOrders > 0 || (activeSessions.count || 0) > 0) {
       return res.status(422).json({
         error: 'You have an active order or try-on session. Wait for it to complete or cancel it, then try again.',
       });

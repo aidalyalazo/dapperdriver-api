@@ -42,6 +42,7 @@ require('./jobs/tryOnQueueExpiryProcessor');
 require('./jobs/tryOnCircuitBreakerJob');
 // Ops recovery jobs
 require('./jobs/stalledOrderSweep');
+require('./jobs/boutiqueNoResponseSweep');
 require('./jobs/payoutReconciliationJob');
 require('./jobs/moneyReconciliationJob');
 require('./jobs/captureFulfilledOrdersJob');

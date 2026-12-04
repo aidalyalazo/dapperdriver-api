@@ -1191,6 +1191,139 @@ router.patch(
 );
 
 /**
+ * POST /api/v1/admin/orders/:id/failed-delivery
+ * Body: { reason } — required, short.
+ *
+ * The driver has the goods but the delivery cannot be completed (nobody home, wrong
+ * address, damaged in transit). The state machine has no cancel after pickup, so the
+ * only ways out were "delivered" (which CHARGES the card) or leaving the hold to
+ * expire. Owner policy: a cancel before delivery reverses everything for the customer.
+ *
+ * Only for a DELIVERY order at picked_up / out_for_delivery whose card is still only
+ * AUTHORISED. Uses the same path as the sweeps: status 'cancelled' + payment_status
+ * 'refund_pending', and orderTimeoutProcessor (every 2 min) then releases the hold in
+ * full, restores stock, refunds any tip the shopper added on the way (a separate
+ * charge) and tells the shopper. Cancelling also frees the driver —
+ * capacity is a count of their driver_assigned / picked_up / out_for_delivery orders.
+ */
+const FAILED_DELIVERY_STATUSES = ['picked_up', 'out_for_delivery'];
+router.post(
+  '/orders/:id/failed-delivery',
+  [param('id').isUUID()],
+  validate,
+  asyncHandler(async (req, res) => {
+    const orderId = req.params.id;
+    const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim() : '';
+    if (reason.length < 3 || reason.length > 300) {
+      return res.status(400).json({ error: 'A short reason is required (3 to 300 characters).' });
+    }
+
+    const { data: order, error: readErr } = await supabaseAdmin
+      .from('orders')
+      .select('id, order_number, status, payment_status, fulfillment_type, stripe_payment_intent_id, shopper_id, boutique_id, driver_id, total_amount')
+      .eq('id', orderId)
+      .maybeSingle();
+    if (readErr) return res.status(503).json({ error: 'Could not read the order. Nothing was changed — please try again.' });
+    if (!order) return res.status(404).json({ error: 'Order not found' });
+
+    const ref = order.order_number || String(order.id).slice(0, 8);
+    if (order.fulfillment_type === 'pickup') {
+      return res.status(409).json({ error: 'This is a pickup order — "Failed delivery" is only for delivery orders.' });
+    }
+    if (!FAILED_DELIVERY_STATUSES.includes(order.status)) {
+      return res.status(409).json({ error: `"Failed delivery" is only for an order the driver has picked up and not yet delivered. This order is ${String(order.status).replace(/_/g, ' ')}.` });
+    }
+    if (order.payment_status === 'paid') {
+      return res.status(409).json({ error: 'This order has already been charged, so there is no card hold to release. Nothing was changed — refund it in Stripe instead.' });
+    }
+    if (order.payment_status !== 'authorized' || !order.stripe_payment_intent_id) {
+      return res.status(409).json({ error: `This order has no card hold to release (payment is ${order.payment_status || 'unknown'}). Nothing was changed.` });
+    }
+
+    // The row can lag Stripe (the 'paid' stamp arrives by webhook). Ask Stripe before
+    // promising "not charged": a captured payment is a refund decision, not a release.
+    let pi;
+    try {
+      pi = await stripe.paymentIntents.retrieve(order.stripe_payment_intent_id);
+    } catch (e) {
+      console.error('[ADMIN FAILED-DELIVERY] Stripe check failed:', orderId, e.message);
+      return res.status(502).json({ error: 'Could not check the payment with Stripe. Nothing was changed — please try again.' });
+    }
+    if (pi.status === 'succeeded') {
+      return res.status(409).json({ error: 'Stripe shows this order as already charged, so there is no card hold to release. Nothing was changed — refund it in Stripe instead.' });
+    }
+
+    // Atomic gate — only acts if the order is STILL in transit and still only authorised
+    // (a driver tapping "delivered" at the same moment must not be overwritten).
+    const now = new Date().toISOString();
+    const { data: cancelled, error: updErr } = await supabaseAdmin
+      .from('orders')
+      .update({ status: 'cancelled', payment_status: 'refund_pending', cancelled_at: now, updated_at: now, decline_reason: 'failed_delivery' })
+      .eq('id', orderId)
+      .in('status', FAILED_DELIVERY_STATUSES)
+      .eq('payment_status', 'authorized')
+      .select('id')
+      .maybeSingle();
+    if (updErr) return res.status(500).json({ error: `The order could not be cancelled: ${updErr.message}` });
+    if (!cancelled) {
+      return res.status(409).json({ error: 'The order changed while this was being processed (it may just have been delivered). Nothing was changed — reload and check it.' });
+    }
+
+    // Read it back: a 200 must mean the cancel is really on the row.
+    const { data: after, error: afterErr } = await supabaseAdmin
+      .from('orders')
+      .select('id, order_number, status, payment_status, decline_reason, cancelled_at, driver_id')
+      .eq('id', orderId)
+      .maybeSingle();
+    if (afterErr || !after || after.status !== 'cancelled' || !['refund_pending', 'refunded'].includes(after.payment_status)) {
+      console.error('[ADMIN FAILED-DELIVERY] cancel not confirmed on read-back:', orderId, afterErr?.message, after?.status, after?.payment_status);
+      return res.status(500).json({ error: 'The cancel could not be confirmed. Reload the order and check its status before trying again.' });
+    }
+
+    // The trigger writes the plain 'cancelled' timeline row; this one carries the why.
+    await Promise.resolve(supabaseAdmin.from('order_timeline').insert({
+      order_id: orderId,
+      status:   'cancelled',
+      label:    'Failed Delivery (Admin)', // label is NOT NULL
+      notes:    `Failed delivery — cancelled by admin while ${String(order.status).replace(/_/g, ' ')}: ${reason}. Card hold release queued.`,
+    })).catch(() => {});
+
+    // Boutique + driver are told from here. The shopper is told by orderTimeoutProcessor
+    // once the hold is actually released (reason-aware copy for 'failed_delivery').
+    try {
+      const { sendOrderNotification } = require('../services/fcmService');
+      const [{ data: btq }, { data: drv }] = await Promise.all([
+        supabaseAdmin.from('boutiques').select('user_id, fcm_token').eq('id', order.boutique_id).maybeSingle(),
+        order.driver_id
+          ? supabaseAdmin.from('drivers').select('user_id, fcm_token').eq('id', order.driver_id).maybeSingle()
+          : Promise.resolve({ data: null }),
+      ]);
+      const tell = async (who, type, title, text) => {
+        if (!who?.user_id) return;
+        if (who.fcm_token) sendOrderNotification({ tokens: [who.fcm_token], title, body: text, orderId }).catch(() => {});
+        await supabaseAdmin.from('notifications').insert({ user_id: who.user_id, type, title, body: text, data: { order_id: orderId }, is_read: false, sent_push: !!who.fcm_token });
+      };
+      await tell(btq, 'order_cancelled', 'Order Cancelled — delivery failed',
+        `Order ${ref} could not be delivered and was cancelled. The customer was not charged. Its items go back into your stock in the app; DapperDriver will contact you about returning them.`);
+      await tell(drv, 'order_cancelled', 'Delivery Cancelled',
+        `Order ${ref} was cancelled by DapperDriver (failed delivery). Do not deliver it — keep the items safe and wait for instructions.`);
+    } catch (e) { console.warn('[ADMIN FAILED-DELIVERY] notification failed (non-fatal):', e?.message); }
+
+    logAdminAction(req, {
+      action: 'order.failed_delivery', targetType: 'order', targetId: orderId, reason,
+      detail: { from_status: order.status, payment_intent: order.stripe_payment_intent_id, driver_id: order.driver_id, boutique_id: order.boutique_id, total_amount: order.total_amount },
+    });
+
+    res.json({
+      ok: true,
+      order: after,
+      hold_release: after.payment_status === 'refunded' ? 'released' : 'queued',
+      message: 'Order cancelled and the driver freed. The card hold is released in full, any tip the customer added is refunded (you are alerted if that fails), stock is put back and the customer is told within about 2 minutes.',
+    });
+  })
+);
+
+/**
  * GET /api/v1/admin/cities
  */
 router.get(

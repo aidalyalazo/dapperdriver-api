@@ -82,20 +82,57 @@ async function processTimedOutRefunds() {
         }
         if (!reversed) continue;
 
-        // Mark refunded in DB
-        const { error: updErr } = await supabaseAdmin
+        // Mark refunded in DB — only if the row is STILL refund_pending. Two runs can
+        // overlap (every 2 minutes, with slow Stripe calls in between): the run that
+        // does not win this write must not give the stock back, or tell the shopper,
+        // a second time (fn_restore_order_stock adds to stock each time it is called).
+        const { data: marked, error: updErr } = await supabaseAdmin
           .from('orders')
           .update({ payment_status: 'refunded', refunded_at: new Date().toISOString() })
-          .eq('id', order.id);
+          .eq('id', order.id)
+          .eq('payment_status', 'refund_pending')
+          .select('id');
+        if (updErr) {
+          // Money is already reversed; the row could not be stamped. Leave it
+          // refund_pending — the next run finds nothing left to reverse and stamps it —
+          // and do not tell the shopper now, or they would be told again on every retry.
+          console.error(`[TIMEOUT PROCESSOR] could not mark ${order.id} refunded (will retry):`, updErr.message);
+          continue;
+        }
+        if (!marked || marked.length === 0) continue; // another run finished it
 
         // Return inventory once the order is safely marked refunded (so a retry
         // can't double-restore — a still-refund_pending row would be re-processed).
-        if (!updErr && restoreStock) {
+        if (restoreStock) {
           await supabaseAdmin.rpc('fn_restore_order_stock', { p_order_id: order.id })
             .then(() => {}, (e) => console.warn(`[TIMEOUT PROCESSOR] stock restore failed for ${order.id}:`, e?.message));
           // Same give-back in the boutique's own store (at most once per line).
           await require('../services/integrationStockSync').queueRestores(order.id)
             .then(() => {}, (e) => console.warn(`[TIMEOUT PROCESSOR] store stock give-back failed for ${order.id}:`, e?.message));
+        }
+
+        // A failed delivery is the one cancel here that can carry a separately charged
+        // tip (the tip route opens at out_for_delivery). It is its own PaymentIntent, so
+        // releasing the order's hold above never touched it — give it back too, as the
+        // normal cancel does. Done here (not in the admin route) so a tip that was still
+        // going through when the admin cancelled is caught as well. Best-effort; never throws.
+        let tipsRefunded = 0;
+        let tipCheckFailed = false;
+        if (order.decline_reason === 'failed_delivery') {
+          const tips = await require('../utils/tipRefund').refundOrderTipsDetailed(order.id, order.stripe_payment_intent_id);
+          tipsRefunded = tips.refunded;
+          if (tipsRefunded) console.log(`[TIMEOUT PROCESSOR] also refunded ${tipsRefunded} tip charge(s) for ${order.id}`);
+          if (tips.failed) {
+            tipCheckFailed = true;
+            // This row is now 'refunded' and will not be revisited — a tip that could
+            // not be checked or refunded must reach a person, not just the log.
+            require('../utils/opsAlerts').sendOpsAlert({
+              type: 'tip_refund_failed',
+              title: '🔴 Failed delivery — a tip may still be charged',
+              body: `Order ${String(order.id).slice(0, 8)} was cancelled as a failed delivery and its card hold released, but the customer's tip could not be checked or refunded. Next: open the customer in Stripe, look for a "Tip for DapperDriver order" charge for this order and refund it by hand.`,
+              data: { order_id: order.id, payment_intent: order.stripe_payment_intent_id, tips_refunded: tipsRefunded },
+            });
+          }
         }
 
         // Reason-aware message — this processor handles boutique-timeout, no-driver,
@@ -105,6 +142,16 @@ async function processTimedOutRefunds() {
             ? { title: 'Order Cancelled', body: 'We couldn\'t find an available driver. A full refund is on its way.' }
           : order.decline_reason === 'uncollected_pickup'
             ? { title: 'Pickup Cancelled', body: 'Your pickup order wasn\'t collected in time, so we cancelled it — you haven\'t been charged.' }
+          // Admin "Failed delivery" (POST /admin/orders/:id/failed-delivery): the order
+          // left the boutique but could not be delivered — the boutique is not to blame.
+          : order.decline_reason === 'failed_delivery'
+            ? { title: 'Order Cancelled', body: tipsRefunded
+                ? 'We couldn\'t complete your delivery, so we cancelled the order — you haven\'t been charged for it, and the tip you added is being refunded.'
+                // The tip could not be checked: promise nothing about it that we do not know.
+                : tipCheckFailed
+                ? 'We couldn\'t complete your delivery, so we cancelled the order — you haven\'t been charged for the order. If you added a tip, we\'re checking it and will refund it.'
+                : 'We couldn\'t complete your delivery, so we cancelled the order — you haven\'t been charged.' }
+            // Default — also the copy for 'boutique_no_response' (boutiqueNoResponseSweep).
             : { title: 'Order Cancelled', body: 'The boutique didn\'t respond in time. A full refund is on its way.' };
 
         // FCM push to shopper (was hardcoded null → no push ever sent). Looks up the

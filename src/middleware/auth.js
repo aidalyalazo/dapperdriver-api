@@ -21,6 +21,15 @@ async function authenticate(req, res, next) {
       error,
     } = await supabaseAdmin.auth.getUser(token);
 
+    // The token check ITSELF failing is not "this token is bad": Supabase unreachable
+    // (status 0 / none), a 5xx, or it being too busy to answer (408/429) says nothing
+    // about the user. Answering 401 there made the app sign people out (it treats two
+    // 401s in a row as signed-out). Only a real verdict on the token (4xx) is a 401.
+    if (error && authCheckUnavailable(error)) {
+      console.warn('[AUTH] token check unavailable:', error.status, error.message);
+      return res.status(503).json({ error: 'Sign-in check is temporarily unavailable. Please try again.' });
+    }
+
     if (error || !user) {
       return res.status(401).json({ error: 'Invalid or expired token.' });
     }
@@ -31,6 +40,17 @@ async function authenticate(req, res, next) {
   } catch (err) {
     next(err);
   }
+}
+
+/**
+ * True when an auth error means "could not check", not "token rejected".
+ * supabase-js reports a network failure as status 0, a gateway failure as 502-504,
+ * and an unreadable answer with no status at all.
+ */
+function authCheckUnavailable(error) {
+  const status = Number(error.status);
+  if (!Number.isFinite(status) || status < 400 || status >= 500) return true;
+  return status === 408 || status === 429;
 }
 
 /**

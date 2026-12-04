@@ -20,31 +20,47 @@ const { stripe } = require('../config/stripe');
  * @param {string} orderPaymentIntentId  the order's own PI id — used to resolve the customer
  */
 async function refundOrderTips(orderId, orderPaymentIntentId) {
+  return (await refundOrderTipsDetailed(orderId, orderPaymentIntentId)).refunded;
+}
+
+/**
+ * The same work, for a caller that must know when it could NOT be done:
+ * { refunded: <count>, failed: <true when Stripe could not be asked, or a tip charge
+ * could not be refunded for any reason other than "already refunded"> }.
+ * failed:true means a tip may still be charged — someone has to look. Never throws.
+ */
+async function refundOrderTipsDetailed(orderId, orderPaymentIntentId) {
+  let refunded = 0;
+  let failed = false;
   try {
-    if (!orderPaymentIntentId) return 0;
+    if (!orderPaymentIntentId) return { refunded, failed };
     const orderPi = await stripe.paymentIntents.retrieve(orderPaymentIntentId);
     const customerId = orderPi.customer;
-    if (!customerId) return 0; // no customer => a saved-card tip was never possible
+    if (!customerId) return { refunded, failed }; // no customer => a saved-card tip was never possible
 
     // list() reflects just-created PIs immediately (search() does not). 100 covers a
     // realistic per-customer history; a tip is always refunded within days of the order.
     const list = await stripe.paymentIntents.list({ customer: customerId, limit: 100 });
-    let refunded = 0;
     for (const pi of list.data) {
       if (pi.metadata?.order_id !== orderId || pi.metadata?.type !== 'tip') continue;
       if (pi.status !== 'succeeded') continue; // only captured tips can be refunded
       try {
         await stripe.refunds.create({ payment_intent: pi.id });
         refunded += 1;
-      } catch (_) {
-        // already refunded / not refundable — Stripe blocks double-refunds
+      } catch (e) {
+        // already refunded — Stripe blocks double-refunds; anything else is a tip
+        // that is still charged.
+        if (!/already.*refund/i.test(e?.message || '')) {
+          failed = true;
+          console.warn('[TIP REFUND] could not refund tip', pi.id, 'for order', orderId, e?.message);
+        }
       }
     }
-    return refunded;
+    return { refunded, failed };
   } catch (e) {
     console.warn('[TIP REFUND] failed for order', orderId, e?.message);
-    return 0;
+    return { refunded, failed: true };
   }
 }
 
-module.exports = { refundOrderTips };
+module.exports = { refundOrderTips, refundOrderTipsDetailed };
