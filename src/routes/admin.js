@@ -1619,6 +1619,153 @@ router.patch(
 );
 
 /**
+ * Opening hours, editable by the owner from the admin panel (the boutique can still
+ * edit its own from the app — both write the same boutique_hours rows).
+ *
+ * These hours drive the delivery estimate (an order placed while closed is queued
+ * for the next opening — customers can always order) and the boutique no-response
+ * timer (it only counts open minutes, and only auto-cancels with a usable schedule).
+ *
+ * GET  /api/v1/admin/boutiques/:id/hours → { hours: [7 rows, Sunday = 0] }
+ * PUT  /api/v1/admin/boutiques/:id/hours   Body: { hours: [{ day_of_week, is_closed, open_time "HH:MM", close_time "HH:MM" }] × 7 }
+ */
+const HOURS_DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const HHMM = /^([01]\d|2[0-3]):([0-5]\d)(:00)?$/;
+const hhmmMinutes = (t) => { const [h, m] = String(t).split(':').map(Number); return h * 60 + m; };
+const hoursForReply = (rows) => HOURS_DAY_NAMES.map((_, dow) => {
+  const r = (rows || []).find((x) => x.day_of_week === dow);
+  return r
+    ? { day_of_week: dow, is_closed: !!r.is_closed, open_time: r.open_time ? String(r.open_time).slice(0, 5) : null, close_time: r.close_time ? String(r.close_time).slice(0, 5) : null }
+    : { day_of_week: dow, is_closed: true, open_time: null, close_time: null, not_set: true };
+});
+
+router.get(
+  '/boutiques/:id/hours',
+  [param('id').isUUID()],
+  validate,
+  asyncHandler(async (req, res) => {
+    const { data, error } = await supabaseAdmin
+      .from('boutique_hours')
+      .select('day_of_week, open_time, close_time, is_closed')
+      .eq('boutique_id', req.params.id);
+    if (error) return res.status(503).json({ error: 'Could not read the opening hours. Please try again.' });
+    res.json({ hours: hoursForReply(data), has_hours: (data || []).length > 0 });
+  })
+);
+
+router.put(
+  '/boutiques/:id/hours',
+  [param('id').isUUID()],
+  validate,
+  asyncHandler(async (req, res) => {
+    const boutiqueId = req.params.id;
+    const input = req.body?.hours;
+    if (!Array.isArray(input) || input.length !== 7) {
+      return res.status(400).json({ error: 'Send all 7 days of the week.' });
+    }
+    const days = [];
+    for (const h of input) {
+      const dow = h?.day_of_week;
+      if (!Number.isInteger(dow) || dow < 0 || dow > 6 || days.some((d) => d.day_of_week === dow)) {
+        return res.status(400).json({ error: 'Each day of the week must appear exactly once.' });
+      }
+      if (h.is_closed === true) {
+        days.push({ day_of_week: dow, is_closed: true, open_time: null, close_time: null });
+        continue;
+      }
+      if (h.is_closed !== false) return res.status(400).json({ error: `${HOURS_DAY_NAMES[dow]}: choose open or closed.` });
+      if (!HHMM.test(String(h.open_time || '')) || !HHMM.test(String(h.close_time || ''))) {
+        return res.status(400).json({ error: `${HOURS_DAY_NAMES[dow]}: enter an opening and a closing time.` });
+      }
+      // A closing time not after the opening time is nearly always an AM/PM slip
+      // (7:00 for 19:00). Refuse it here rather than store a schedule the
+      // delivery estimate and the no-response timer cannot use.
+      if (hhmmMinutes(h.close_time) <= hhmmMinutes(h.open_time)) {
+        return res.status(400).json({ error: `${HOURS_DAY_NAMES[dow]}: the closing time must be later than the opening time (check AM / PM).` });
+      }
+      days.push({ day_of_week: dow, is_closed: false, open_time: String(h.open_time).slice(0, 5), close_time: String(h.close_time).slice(0, 5) });
+    }
+
+    const { data: boutique, error: bErr } = await supabaseAdmin
+      .from('boutiques').select('id, name').eq('id', boutiqueId).maybeSingle();
+    if (bErr) return res.status(503).json({ error: 'Could not read the boutique. Nothing was changed — please try again.' });
+    if (!boutique) return res.status(404).json({ error: 'Boutique not found' });
+
+    const { data: existing, error: exErr } = await supabaseAdmin
+      .from('boutique_hours').select('id, day_of_week, open_time, close_time, is_closed').eq('boutique_id', boutiqueId);
+    if (exErr) return res.status(503).json({ error: 'Could not read the current hours. Nothing was changed — please try again.' });
+
+    // Day by day, never "delete all then insert": the boutique is never left with
+    // no hours part-way through (the no-response timer reads them every 3 minutes).
+    // Update the existing row for a day, add a row for a day that has none, then
+    // remove any extra (duplicate) rows.
+    const keep = new Set();
+    for (const d of days) {
+      const row = (existing || []).find((r) => r.day_of_week === d.day_of_week && !keep.has(r.id));
+      const values = { open_time: d.open_time, close_time: d.close_time, is_closed: d.is_closed };
+      if (row) {
+        keep.add(row.id);
+        const { error } = await supabaseAdmin.from('boutique_hours').update(values).eq('id', row.id);
+        if (error) return res.status(500).json({ error: `Saving ${HOURS_DAY_NAMES[d.day_of_week]} failed: ${error.message}. Reload and check the hours.` });
+      } else {
+        const { error } = await supabaseAdmin.from('boutique_hours').insert({ boutique_id: boutiqueId, day_of_week: d.day_of_week, ...values });
+        if (error) return res.status(500).json({ error: `Saving ${HOURS_DAY_NAMES[d.day_of_week]} failed: ${error.message}. Reload and check the hours.` });
+      }
+    }
+    const extras = (existing || []).filter((r) => !keep.has(r.id)).map((r) => r.id);
+    if (extras.length) {
+      await Promise.resolve(supabaseAdmin.from('boutique_hours').delete().in('id', extras)).catch(() => {});
+    }
+
+    // Read it back: a 200 must mean these hours are what is stored.
+    const { data: after, error: afterErr } = await supabaseAdmin
+      .from('boutique_hours').select('day_of_week, open_time, close_time, is_closed').eq('boutique_id', boutiqueId);
+    const stored = hoursForReply(after);
+    const matches = !afterErr && (after || []).length === 7 && days.every((d) => {
+      const r = stored[d.day_of_week];
+      return r.is_closed === d.is_closed && (d.is_closed || (r.open_time === d.open_time && r.close_time === d.close_time));
+    });
+    if (!matches) {
+      console.error('[ADMIN HOURS] read-back mismatch for', boutiqueId, afterErr?.message, JSON.stringify(after));
+      return res.status(500).json({ error: 'The hours could not be confirmed after saving. Reload and check them.' });
+    }
+
+    logAdminAction(req, {
+      action: 'boutique.hours_updated', targetType: 'boutique', targetId: boutiqueId,
+      detail: { name: boutique.name, before: hoursForReply(existing), after: stored },
+    });
+    res.json({ ok: true, hours: stored, has_hours: true });
+  })
+);
+
+/**
+ * POST /api/v1/admin/ops-alerts/test
+ * The owner's "Send test alert" button (admin panel → Settings). Sends one harmless
+ * alert through the same path as real money / order alerts — admin inbox + email
+ * (when RESEND_API_KEY is set) — and answers whether the email was accepted.
+ */
+router.post(
+  '/ops-alerts/test',
+  asyncHandler(async (req, res) => {
+    const { sendOpsAlert } = require('../utils/opsAlerts');
+    const sentAt = new Date().toLocaleString('en-US', { timeZone: 'America/New_York' });
+    const result = await sendOpsAlert({
+      type: 'ops_alert_test',
+      title: '✅ Test alert — DapperDriver',
+      body: `This is a test alert, sent from the admin panel on ${sentAt} ET. Nothing is wrong. If this reached your email, alerts about stuck orders, failed payments and payouts will reach you the same way.`,
+      data: { test: true },
+    });
+    logAdminAction(req, { action: 'ops_alert.test', targetType: 'ops_alert', detail: { email: result.email } });
+    const to = process.env.OPS_ALERT_EMAIL || 'aidalyalazo@live.com';
+    res.json({
+      inbox: 'written',
+      email: result.email,
+      email_to: result.email === 'not_configured' ? null : to.replace(/^(.).*(@.*)$/, '$1•••$2'),
+    });
+  })
+);
+
+/**
  * DELETE /api/v1/admin/boutiques/:id/hotspots
  * Clear ALL hotspots for a boutique (nuclear reset option for admin).
  */

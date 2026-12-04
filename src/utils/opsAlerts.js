@@ -16,9 +16,15 @@ const { notifyAdmins } = require('./adminAlerts');
  * Every channel is fire-and-forget: failures are console.error'd and never
  * throw, so an alerting hiccup can never break the job that raised the alert.
  *
+ * Callers do not wait for it. It also returns a promise that never rejects and
+ * resolves to { email: 'sent' | 'not_configured' | 'failed: …' } — used only by
+ * the admin "Send test alert" button to show whether the email really went out.
+ *
  * @param {{ type: string, title: string, body: string, data?: object }} alert
  */
 function sendOpsAlert({ type, title, body, data = {} }) {
+  let emailResult = Promise.resolve('not_configured');
+
   // (a) In-app admin inbox — always.
   Promise.resolve(notifyAdmins({ type, title, body, data })).catch((e) =>
     console.error('[OPS ALERT] notifyAdmins failed:', e.message)
@@ -29,7 +35,7 @@ function sendOpsAlert({ type, title, body, data = {} }) {
   if (apiKey) {
     const from = process.env.SUPPORT_FROM_EMAIL || 'DapperDriver Ops <support@dapperdriver.com>';
     const to = process.env.OPS_ALERT_EMAIL || 'aidalyalazo@live.com';
-    Promise.resolve(
+    emailResult = Promise.resolve(
       fetch('https://api.resend.com/emails', {
         method: 'POST',
         headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
@@ -45,9 +51,14 @@ function sendOpsAlert({ type, title, body, data = {} }) {
         if (!r.ok) {
           const detail = await r.text().catch(() => '');
           console.error('[OPS ALERT] Resend failed:', r.status, detail.slice(0, 300));
+          return `failed: email service answered ${r.status} ${detail.slice(0, 200)}`;
         }
+        return 'sent';
       })
-      .catch((e) => console.error('[OPS ALERT] Resend error:', e.message));
+      .catch((e) => {
+        console.error('[OPS ALERT] Resend error:', e.message);
+        return `failed: ${e.message}`;
+      });
   }
 
   // (c) Slack incoming webhook — only when configured.
@@ -65,6 +76,8 @@ function sendOpsAlert({ type, title, body, data = {} }) {
       })
       .catch((e) => console.error('[OPS ALERT] Slack error:', e.message));
   }
+
+  return emailResult.then((email) => ({ email }), (e) => ({ email: `failed: ${e?.message}` }));
 }
 
 module.exports = { sendOpsAlert };
