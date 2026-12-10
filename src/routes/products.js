@@ -5,6 +5,7 @@ const { supabaseAdmin } = require('../config/supabase');
 // Required here, not inside the handler: a missing file must stop the server
 // from starting, not turn every product list into a 500.
 const { sizeLabelsFor } = require('../utils/sizeFilter');
+const { isAccessoriesTerm, ACCESSORY_SUBCATEGORY_IN } = require('../utils/categoryFamilies');
 
 /**
  * GET /api/v1/products
@@ -73,11 +74,22 @@ router.get(
     }
 
     if (boutique_id) query = query.eq('boutique_id', boutique_id);
-    if (category) query = query.ilike('category', `%${category}%`);
+    // Rings / Earrings / Necklaces are filed under their own names but still
+    // belong to Accessories (see utils/categoryFamilies).
+    if (category) {
+      query = isAccessoriesTerm(category)
+        ? query.or(`category.ilike.%accessories%,${ACCESSORY_SUBCATEGORY_IN}`)
+        : query.ilike('category', `%${category}%`);
+    }
     if (search && !searchIsSale) {
       // Strip PostgREST metacharacters to prevent .or() filter injection.
       const safe = String(search).replace(/[^a-zA-Z0-9 &'\-]/g, '').trim();
-      if (safe) query = query.or(`name.ilike.%${safe}%,category.ilike.%${safe}%,description.ilike.%${safe}%`);
+      if (safe) {
+        query = query.or(
+          `name.ilike.%${safe}%,category.ilike.%${safe}%,description.ilike.%${safe}%` +
+          (isAccessoriesTerm(safe) ? `,${ACCESSORY_SUBCATEGORY_IN}` : '')
+        );
+      }
     }
     if (source) query = query.eq('source', source);
     // Size filter (app 1.0.2+): listings with at least one of the sizes in

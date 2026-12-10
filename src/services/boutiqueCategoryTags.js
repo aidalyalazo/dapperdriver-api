@@ -19,6 +19,7 @@
  */
 const { supabaseAdmin } = require('../config/supabase');
 const { fetchAllRows } = require('../utils/dbPaginate');
+const { ACCESSORIES, isAccessorySubcategory } = require('../utils/categoryFamilies');
 
 const TTL_MS = 5 * 60 * 1000;
 let cache = { at: 0, map: null };
@@ -36,6 +37,9 @@ function buildCategoryMap(rows) {
     if (!counts.has(r.boutique_id)) counts.set(r.boutique_id, new Map());
     const m = counts.get(r.boutique_id);
     m.set(label, (m.get(label) || 0) + 1);
+    // A ring, earring or necklace also counts as Accessories, so a jewellery
+    // boutique still shows under the Accessories chip and search.
+    if (isAccessorySubcategory(r.category)) m.set(ACCESSORIES, (m.get(ACCESSORIES) || 0) + 1);
   }
   const out = new Map();
   for (const [id, m] of counts) {
