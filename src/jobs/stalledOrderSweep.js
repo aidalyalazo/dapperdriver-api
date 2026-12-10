@@ -1,6 +1,7 @@
 const cron = require('node-cron');
 const { supabaseAdmin } = require('../config/supabase');
 const { notifyAdmins } = require('../utils/adminAlerts');
+const { sendOpsAlert } = require('../utils/opsAlerts');
 
 /**
  * Stalled-order recovery sweep.
@@ -28,13 +29,27 @@ const EXPRESS_TIMEOUT_MINUTES  = 60;
 // Generous customer grace while staying safely under the 168 h hard limit. (Business knob.)
 const PICKUP_UNCOLLECTED_HOURS = 120; // 5 days
 
+/** "DD-12345", or the first 8 characters of the id when there is no number. */
+const orderLabel = (order) => (order.order_number ? String(order.order_number) : String(order.id).slice(0, 8));
+
+/** The boutique's name for an alert; never throws. */
+async function boutiqueName(boutiqueId) {
+  try {
+    if (!boutiqueId) return 'a boutique';
+    const { data } = await supabaseAdmin.from('boutiques').select('name').eq('id', boutiqueId).maybeSingle();
+    return (data && data.name) || 'a boutique';
+  } catch (_) {
+    return 'a boutique';
+  }
+}
+
 async function sweepStalledOrders() {
   try {
     const stallCutoff = new Date(Date.now() - STALL_MINUTES * 60 * 1000).toISOString();
 
     const { data: stalled, error } = await supabaseAdmin
       .from('orders')
-      .select('id, created_at, updated_at, boutique_id, shopper_id, city_id, fulfillment_type, delivery_speed')
+      .select('id, order_number, created_at, updated_at, boutique_id, shopper_id, city_id, fulfillment_type, delivery_speed')
       .eq('status', 'ready_for_pickup')
       .eq('fulfillment_type', 'delivery')
       .is('driver_id', null)
@@ -101,10 +116,12 @@ async function sweepStalledOrders() {
           sent_push: false,
         })).catch(() => {});
 
-        await notifyAdmins({
+        // Admin inbox + the owner's email (sendOpsAlert): a cancelled order must not
+        // wait for someone to open the panel.
+        await sendOpsAlert({
           type: 'order_stalled_cancelled',
-          title: '🚨 Order auto-cancelled — no driver found',
-          body: `Order ${order.id.slice(0, 8)} cancelled after ${Math.round(ageMinutes)} min with no driver. Refund queued.`,
+          title: `🚨 Order auto-cancelled — no driver found (${orderLabel(order)})`,
+          body: `Order ${orderLabel(order)} from ${await boutiqueName(order.boutique_id)} was cancelled after ${Math.round(ageMinutes)} minutes with no driver. The customer's card hold is being released and the items go back into stock. Nothing for you to do except tell the boutique.`,
           data: { order_id: order.id, boutique_id: order.boutique_id },
         });
         continue;
@@ -121,10 +138,13 @@ async function sweepStalledOrders() {
       })).catch(() => {});
 
       if (restartCount === 0) {
-        await notifyAdmins({
+        // Admin inbox + the owner's email (sendOpsAlert). The first live order (Dec 10
+        // 2026) waited 82 minutes because this warning only reached the admin panel.
+        const minutesLeft = Math.max(0, Math.round(hardTimeout - ageMinutes));
+        await sendOpsAlert({
           type: 'order_stalled',
-          title: '⚠️ Order stalled — no driver yet',
-          body: `Order ${order.id.slice(0, 8)} has had no driver for ${Math.round(ageMinutes)} min. Search restarted automatically.`,
+          title: `⚠️ No driver yet — order ${orderLabel(order)}`,
+          body: `Order ${orderLabel(order)} from ${await boutiqueName(order.boutique_id)} has been ready for ${Math.round(ageMinutes)} minutes and no driver has accepted it.\n\nOpen the app on the driver side and accept it under Available deliveries. If the driver's phone did not buzz, notifications are probably off on the driver account.\n\nIf nobody accepts, it is cancelled automatically in about ${minutesLeft} minutes and the customer's card hold is released.`,
           data: { order_id: order.id, boutique_id: order.boutique_id },
         });
       }
