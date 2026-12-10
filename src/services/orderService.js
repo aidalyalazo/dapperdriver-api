@@ -1284,6 +1284,12 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
         sent_push: boutiqueTokens.length > 0,
       }).then(() => {}, (e) => console.warn('[ORDER] boutique new-order notification failed:', e?.message));
     }
+
+    // The owner's own "a boutique just got an order" email (admin inbox + email).
+    // Not awaited, and the helper catches everything itself: it can never slow
+    // down or fail the order.
+    try { require('../utils/ownerOrderEmail').emailOwnerNewOrder(order); }
+    catch (e) { console.warn('[ORDER] owner new-order email failed:', e?.message); }
   }
 
   return updated;
