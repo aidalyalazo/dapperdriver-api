@@ -1766,6 +1766,48 @@ router.post(
 );
 
 /**
+ * Launch announcement ("We're live in Miami") to the website email list.
+ *   GET  /api/v1/admin/launch-email/status → how many people are waiting / already emailed
+ *   POST /api/v1/admin/launch-email/test   → ONE email, to the owner only; marks nothing
+ *   POST /api/v1/admin/launch-email/send   → body { confirm: 'SEND' }; emails everyone on the
+ *        list who has not had it yet (one separate email each) and marks them, so a second
+ *        press never emails the same person twice. See utils/launchAnnouncement.js.
+ */
+router.get(
+  '/launch-email/status',
+  asyncHandler(async (req, res) => {
+    const { announcementStatus } = require('../utils/launchAnnouncement');
+    res.json(await announcementStatus({ db: supabaseAdmin }));
+  })
+);
+
+router.post(
+  '/launch-email/test',
+  asyncHandler(async (req, res) => {
+    const { runAnnouncement } = require('../utils/launchAnnouncement');
+    const result = await runAnnouncement({ mode: 'test', db: supabaseAdmin });
+    logAdminAction(req, { action: 'launch_email.test', targetType: 'launch_email', detail: { ok: result.ok, result: result.result || result.error } });
+    res.json(result);
+  })
+);
+
+router.post(
+  '/launch-email/send',
+  asyncHandler(async (req, res) => {
+    if (req.body?.confirm !== 'SEND') {
+      return res.status(400).json({ ok: false, error: 'Not confirmed. Nothing was sent.' });
+    }
+    const { runAnnouncement } = require('../utils/launchAnnouncement');
+    const result = await runAnnouncement({ mode: 'send', db: supabaseAdmin });
+    logAdminAction(req, {
+      action: 'launch_email.send', targetType: 'launch_email',
+      detail: { ok: result.ok, sent: result.sent, already_sent_before: result.already_sent_before, failed: (result.failed || []).length, not_marked: (result.not_marked || []).length, owner_copy: result.owner_copy, error: result.error },
+    });
+    res.json(result);
+  })
+);
+
+/**
  * DELETE /api/v1/admin/boutiques/:id/hotspots
  * Clear ALL hotspots for a boutique (nuclear reset option for admin).
  */
