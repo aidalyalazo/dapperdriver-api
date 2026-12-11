@@ -314,6 +314,14 @@ const getOrder = asyncHandler(async (req, res) => {
     }
   }
 
+  // An order the server cancelled by itself carries a code (e.g. boutique_no_response)
+  // that the tracking screen printed as-is. Give the app plain words instead, in the
+  // field it reads first; the stored code is left alone.
+  if (order.status === 'cancelled' && !order.cancelled_reason) {
+    const text = require('../utils/cancelReasonText').cancelReasonText(order.decline_reason, role);
+    if (text) order.cancelled_reason = text;
+  }
+
   res.json(order);
 });
 
