@@ -78,7 +78,15 @@ async function processTimedOutRefunds() {
           // already-canceled / already-refunded / no-charge are terminal-good (money not
           // owed); anything else is a real failure — leave refund_pending to retry next run.
           const benign = /already.*cancel|already.*refund|no such|does not have a successful charge|already been captured/i.test(e.message || '');
-          if (!benign) { reversed = false; console.error(`[TIMEOUT PROCESSOR] reverse failed for ${order.id}:`, e.message); }
+          if (!benign) {
+            reversed = false;
+            console.error(`[TIMEOUT PROCESSOR] reverse failed for ${order.id}:`, e.message);
+            // Retried every 2 minutes; the owner is told once per order (see holdAlerts).
+            require('../utils/holdAlerts').alertHoldNotReleased({
+              orderId: order.id, paymentIntentId: order.stripe_payment_intent_id,
+              where: 'auto-cancel refund job (retrying every 2 minutes)', error: e.message,
+            });
+          }
         }
         if (!reversed) continue;
 

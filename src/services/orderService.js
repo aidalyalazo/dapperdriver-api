@@ -1101,6 +1101,12 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
         }
       } catch (e) {
         console.error('[ORDER] hold release on cancel failed:', orderId, e.message);
+        // Tell the owner: the order is cancelled but the hold may still be on the
+        // card, and no job looks at it again. (Never throws, never blocks the cancel.)
+        require('../utils/holdAlerts').alertHoldNotReleased({
+          orderId, orderNumber: order.order_number, paymentIntentId: order.stripe_payment_intent_id,
+          where: 'order cancel', error: e.message,
+        });
         // Stripe could not be asked, so a live hold cannot be ruled out: keep the
         // order's promo code used (the safe side). Only the promo release is held
         // back — `unpaidCheckout` also decides whether the boutique is told, and
@@ -1349,13 +1355,24 @@ async function assignDriver({ orderId, driverId }) {
   }
 
   // Resolve drivers.id from drivers.user_id (auth UUID)
-  const { data: driverRow } = await supabaseAdmin
+  const { data: driverRow, error: driverRowErr } = await supabaseAdmin
     .from('drivers')
     .select('id, is_approved, max_active_orders, city_id')
     .eq('user_id', driverId)
-    .single();
+    .maybeSingle();
+  // A lookup that FAILED is not the same as "no driver profile".
+  if (driverRowErr) {
+    throw Object.assign(new Error('Could not check your driver profile. Please try again.'), { status: 503 });
+  }
 
-  const driverTableId = driverRow?.id || driverId; // fallback keeps existing behaviour
+  // No driver profile → no delivery. This used to fall back to the login's own id,
+  // which skipped the approval and capacity checks below and could only end in a
+  // database error (orders.driver_id must be a drivers.id) — never a taken order.
+  // Now it is a clear refusal.
+  if (!driverRow) {
+    throw Object.assign(new Error('Driver profile not found.'), { status: 403, code: 'NO_DRIVER_PROFILE' });
+  }
+  const driverTableId = driverRow.id;
 
   // City guard at claim time (mismatch-only): the feed already city-filters, but
   // the claim path accepted any driver for any city — a Miami driver could claim

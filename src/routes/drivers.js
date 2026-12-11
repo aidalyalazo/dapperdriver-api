@@ -350,13 +350,21 @@ router.get(
     // Geo-scope to the driver's city so a Miami driver doesn't see Chicago orders. Match on
     // city_id — the same field the broadcast targets. Fall back to all-cities when the driver
     // has no city_id set (don't blank the feed for un-geotagged drivers).
-    const { data: drv } = await supabaseAdmin
+    const findDriver = () => supabaseAdmin
       .from('drivers').select('city_id, is_approved').eq('user_id', req.userId).maybeSingle();
-    // Anyone can sign up as a driver, so the open-order feed is only for drivers
-    // the operator has approved — the same rule the accept path enforces (blocks
-    // on an explicit is_approved=false only). An unapproved driver gets an empty
-    // feed rather than an error, so the app's dashboard still loads.
-    if (drv && drv.is_approved === false) return res.json({ deliveries: [] });
+    let { data: drv, error: drvErr } = await findDriver();
+    // A failed lookup must not look like "no deliveries" to a real driver: try once
+    // more, then say so (the other dashboard calls would be failing too).
+    if (drvErr) ({ data: drv, error: drvErr } = await findDriver());
+    if (drvErr) throw Object.assign(new Error('Could not load your driver profile. Pull to refresh.'), { status: 503 });
+    // The open-order feed is only for a driver the operator has approved: there must
+    // be a driver profile AND it must be approved. Before, a login with the driver
+    // role but NO driver profile (the role can come from self-editable sign-up
+    // data) fell through and read every open order's area and items. Anyone else
+    // gets an empty feed rather than an error, so the app's dashboard still loads.
+    // An admin account keeps its view (its role cannot be self-assigned).
+    const isAdmin = require('../middleware/auth').resolveRole(req) === 'admin';
+    if (!isAdmin && (!drv || drv.is_approved !== true)) return res.json({ deliveries: [] });
     let query = supabaseAdmin
       .from('orders')
       .select('*, order_items(*), boutiques!orders_boutique_id_fkey(name, logo_url, address)')
