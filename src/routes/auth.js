@@ -32,6 +32,20 @@ const authLimiter = rateLimit({
   skipSuccessfulRequests: false,
 });
 
+// Sign-up has its own count. It used to share the limiter above with sign-in and
+// password reset, so ten new accounts from one network (a boutique's shop wifi,
+// a launch event) locked everyone on that network out of signing in for 15
+// minutes — and a few mistyped passwords blocked new sign-ups. Same size, kept
+// separately; the wording no longer says "login" to someone creating an account.
+const registerLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many sign-up attempts from this network. Please try again in 15 minutes.' },
+  skipSuccessfulRequests: false,
+});
+
 /**
  * Public Supabase client — used for sign-up / sign-in.
  * The anon key is safe to use here; JWT is returned to the client.
@@ -53,7 +67,7 @@ const supabasePublic = createClient(
  */
 router.post(
   '/register',
-  authLimiter,
+  registerLimiter,
   [
     body('email').isEmail().normalizeEmail(KEEP_EMAIL_AS_TYPED).withMessage('Valid email is required'),
     body('password').isLength({ min: 8 }).withMessage('Password must be at least 8 characters'),
