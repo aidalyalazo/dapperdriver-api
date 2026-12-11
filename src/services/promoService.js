@@ -135,8 +135,62 @@ async function recordRedemption({ promoId, orderId, shopperId, discountAmount })
   });
 
   if (error) {
-    throw new Error(`Failed to record promo redemption: ${error.message}`);
+    const err = new Error(`Failed to record promo redemption: ${error.message}`);
+    // 23505 = the per-shopper UNIQUE(promo_id, shopper_id): another order of this
+    // shopper already holds the code (two checkouts started at the same moment —
+    // both passed validatePromo before either row existed). The caller must not
+    // let this order keep the discount.
+    if (error.code === '23505') err.code = 'PROMO_ALREADY_USED';
+    throw err;
   }
 }
 
-module.exports = { validatePromo, calculateDiscount, recordRedemption };
+/**
+ * Give a promo code back when its order ends without ever being paid for
+ * (payment sheet closed, card declined, Stripe failure, the 15-minute abandoned
+ * checkout sweep). The redemption is written when the order is CREATED — before
+ * payment — so without this a single-use code stayed burned and the per-shopper
+ * UNIQUE(promo_id, shopper_id) refused the same code on the shopper's next try.
+ * Called only for never-paid cancels (orderService.updateOrderStatus); a paid
+ * order that is later cancelled keeps its redemption.
+ *
+ * promos.uses_count: a DB trigger raises it on INSERT. Whether anything lowers it
+ * on DELETE is not recorded in the repo, so read it before and after the delete
+ * and lower it here only if the delete did not (compare-and-set, never below 0).
+ *
+ * @param {string} orderId
+ * @returns {Promise<number>} redemption rows removed
+ */
+async function releaseRedemptionForOrder(orderId) {
+  const { data: rows, error: readErr } = await supabaseAdmin
+    .from('promo_redemptions').select('id, promo_id').eq('order_id', orderId);
+  if (readErr) throw new Error(`Failed to read promo redemptions: ${readErr.message}`);
+  if (!rows || rows.length === 0) return 0;
+
+  const usesCount = async (promoId) => {
+    const { data, error } = await supabaseAdmin
+      .from('promos').select('uses_count').eq('id', promoId).maybeSingle();
+    if (error || !data) return null;
+    return Number(data.uses_count) || 0;
+  };
+
+  let removed = 0;
+  for (const r of rows) {
+    const before = await usesCount(r.promo_id);
+    const { data: deleted, error: delErr } = await supabaseAdmin
+      .from('promo_redemptions').delete().eq('id', r.id).select('id');
+    if (delErr) throw new Error(`Failed to release promo redemption: ${delErr.message}`);
+    if (!deleted || deleted.length === 0) continue; // already removed by another caller
+    removed++;
+    const after = await usesCount(r.promo_id);
+    if (before != null && before > 0 && after === before) {
+      const { error: decErr } = await supabaseAdmin.from('promos')
+        .update({ uses_count: before - 1 })
+        .eq('id', r.promo_id).eq('uses_count', before);
+      if (decErr) console.warn('[PROMO] uses_count not lowered after release:', r.promo_id, decErr.message);
+    }
+  }
+  return removed;
+}
+
+module.exports = { validatePromo, calculateDiscount, recordRedemption, releaseRedemptionForOrder };

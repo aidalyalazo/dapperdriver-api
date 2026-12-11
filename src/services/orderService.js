@@ -855,11 +855,31 @@ async function createOrder({
 
   // ── Phase 4: Fire-and-forget side effects (do not block response) ─────────
 
-  // Record promo redemption
+  // Record promo redemption. Awaited (failures still only logged) so the row
+  // exists before the order can be cancelled — a cancel that ran first would
+  // find nothing to release and the code would stay used.
   if (promoCode && promoId) {
     const { recordRedemption } = require('./promoService');
-    recordRedemption({ promoId, orderId: order.id, shopperId, discountAmount: promoDiscount })
-      .catch((e) => console.warn('[ORDER] Failed to record promo redemption:', e.message));
+    let promoTaken = false;
+    await recordRedemption({ promoId, orderId: order.id, shopperId, discountAmount: promoDiscount })
+      .catch((e) => {
+        console.warn('[ORDER] Failed to record promo redemption:', e.message);
+        promoTaken = e.code === 'PROMO_ALREADY_USED';
+      });
+    if (promoTaken) {
+      // Another checkout of this shopper took the code a moment ago. This order
+      // carries the discount but has no redemption behind it, so it must not go
+      // on to payment (now that an unpaid order gives its code back, letting it
+      // through would make a one-time code reusable). Nothing has been charged:
+      // the payment is created after this function returns. Cancel the order the
+      // same way a failed payment set-up does (stock goes back), then tell the app.
+      await updateOrderStatus({ orderId: order.id, newStatus: 'cancelled', actorId: 'system-promo-already-used' })
+        .catch((e) => console.error('[ORDER] could not cancel the duplicate-promo order:', order.id, e.message));
+      throw Object.assign(
+        new Error(`Promo code ${String(promoCode).toUpperCase()}: You have already used this promo code`),
+        { status: 422, code: 'INVALID_PROMO' }
+      );
+    }
   }
 
   // The boutique is NOT told here. This row exists before the payment sheet opens,
@@ -1067,6 +1087,7 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
     // the dedicated cancel controller, so handling it here too would double-refund.
     // Without this, cancelling via PATCH /orders/:id/status (e.g. a boutique
     // declining an order) left the hold live on the shopper's card.
+    let holdUnknown = false;
     if (order.stripe_payment_intent_id) {
       try {
         const pi = await stripe.paymentIntents.retrieve(order.stripe_payment_intent_id);
@@ -1080,6 +1101,23 @@ async function updateOrderStatus({ orderId, newStatus, actorId, driverId }) {
         }
       } catch (e) {
         console.error('[ORDER] hold release on cancel failed:', orderId, e.message);
+        // Stripe could not be asked, so a live hold cannot be ruled out: keep the
+        // order's promo code used (the safe side). Only the promo release is held
+        // back — `unpaidCheckout` also decides whether the boutique is told, and
+        // that must stay as it was.
+        holdUnknown = true;
+      }
+    }
+
+    // A checkout that was never paid for gives its promo code back (the code is
+    // recorded as used when the order is created, before payment). Paid orders
+    // that are cancelled keep it. Best-effort: never blocks the cancel.
+    if (unpaidCheckout && !holdUnknown && order.promo_id) {
+      try {
+        const released = await require('./promoService').releaseRedemptionForOrder(orderId);
+        if (released) console.log(`[ORDER] promo released for never-paid order ${orderId}`);
+      } catch (e) {
+        console.warn('[ORDER] promo release on cancel failed:', orderId, e.message);
       }
     }
   }
