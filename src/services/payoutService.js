@@ -20,10 +20,22 @@ async function cashOut({ recipientId, recipientType }) {
   // Supabase builders are thenable but have no .catch — wrap in Promise.resolve.
   const { data: recipient } = await Promise.resolve(supabaseAdmin
     .from(table)
-    .select('id, stripe_account_id')
+    .select('id, stripe_account_id, status')
     .eq('user_id', recipientId)
     .single())
     .catch(() => ({ data: null }));
+
+  // A suspended boutique or driver cannot cash out. Cash-out is the only way money
+  // is paid (no scheduled payout; the admin route POST /admin/payouts/trigger calls
+  // this same function, so it is refused too), so what they are owed stays on their
+  // balance, untouched, until the suspension is lifted. Checked before anything is
+  // claimed, so nothing has to be rolled back.
+  if (recipient?.status === 'suspended') {
+    throw Object.assign(
+      new Error('Your account is suspended, so payouts are on hold. Your earnings are safe and will be available once the suspension is lifted. Please contact support.'),
+      { status: 403, code: 'ACCOUNT_SUSPENDED' }
+    );
+  }
 
   if (!recipient?.stripe_account_id) {
     throw Object.assign(new Error('No Stripe account connected'), { status: 400 });

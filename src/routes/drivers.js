@@ -123,14 +123,27 @@ router.patch(
     validate,
   ],
   asyncHandler(async (req, res) => {
+    // A suspended driver cannot lift their own suspension with the online/offline
+    // switch (this route used to overwrite 'suspended' with whatever was sent).
+    // Read first for a clear refusal; the update below repeats the condition so a
+    // suspension that lands between the two steps still wins.
+    const { data: current, error: readErr } = await supabaseAdmin
+      .from('drivers').select('id, status').eq('user_id', req.userId).maybeSingle();
+    if (readErr) throw new Error(readErr.message);
+    if (!current) return res.status(404).json({ error: 'Driver profile not found.' });
+    const suspendedReply = { error: 'Your driver account is suspended. Please contact support.', code: 'ACCOUNT_SUSPENDED' };
+    if (current.status === 'suspended') return res.status(403).json(suspendedReply);
+
     const { data, error } = await supabaseAdmin
       .from('drivers')
       .update({ status: req.body.status, updated_at: new Date().toISOString() })
-      .eq('user_id', req.userId)
+      .eq('id', current.id)
+      .or('status.is.null,status.neq.suspended')
       .select('id, status')
-      .single();
+      .maybeSingle();
 
     if (error) throw new Error(error.message);
+    if (!data) return res.status(403).json(suspendedReply);
     res.json(data);
   })
 );
@@ -351,7 +364,7 @@ router.get(
     // city_id — the same field the broadcast targets. Fall back to all-cities when the driver
     // has no city_id set (don't blank the feed for un-geotagged drivers).
     const findDriver = () => supabaseAdmin
-      .from('drivers').select('city_id, is_approved').eq('user_id', req.userId).maybeSingle();
+      .from('drivers').select('city_id, is_approved, status').eq('user_id', req.userId).maybeSingle();
     let { data: drv, error: drvErr } = await findDriver();
     // A failed lookup must not look like "no deliveries" to a real driver: try once
     // more, then say so (the other dashboard calls would be failing too).
@@ -364,7 +377,7 @@ router.get(
     // gets an empty feed rather than an error, so the app's dashboard still loads.
     // An admin account keeps its view (its role cannot be self-assigned).
     const isAdmin = require('../middleware/auth').resolveRole(req) === 'admin';
-    if (!isAdmin && (!drv || drv.is_approved !== true)) return res.json({ deliveries: [] });
+    if (!isAdmin && (!drv || drv.is_approved !== true || drv.status === 'suspended')) return res.json({ deliveries: [] });
     let query = supabaseAdmin
       .from('orders')
       .select('*, order_items(*), boutiques!orders_boutique_id_fkey(name, logo_url, address)')

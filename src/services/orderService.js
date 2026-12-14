@@ -1357,7 +1357,7 @@ async function assignDriver({ orderId, driverId }) {
   // Resolve drivers.id from drivers.user_id (auth UUID)
   const { data: driverRow, error: driverRowErr } = await supabaseAdmin
     .from('drivers')
-    .select('id, is_approved, max_active_orders, city_id')
+    .select('id, is_approved, status, max_active_orders, city_id')
     .eq('user_id', driverId)
     .maybeSingle();
   // A lookup that FAILED is not the same as "no driver profile".
@@ -1373,6 +1373,12 @@ async function assignDriver({ orderId, driverId }) {
     throw Object.assign(new Error('Driver profile not found.'), { status: 403, code: 'NO_DRIVER_PROFILE' });
   }
   const driverTableId = driverRow.id;
+
+  // A suspended driver cannot take a delivery (the admin panel's Suspend button
+  // sets only status, not is_approved, so the approval check below misses it).
+  if (driverRow.status === 'suspended') {
+    throw Object.assign(new Error('Your driver account is suspended. Please contact support.'), { status: 403, code: 'ACCOUNT_SUSPENDED' });
+  }
 
   // City guard at claim time (mismatch-only): the feed already city-filters, but
   // the claim path accepted any driver for any city — a Miami driver could claim

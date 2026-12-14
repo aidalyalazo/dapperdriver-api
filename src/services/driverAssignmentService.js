@@ -270,6 +270,9 @@ async function broadcastToAllDrivers(orderId, cityId) {
     .select('fcm_token')
     .eq('city_id', cityId)
     .eq('is_approved', true)
+    // a suspended driver cannot see or accept deliveries, so don't buzz their phone
+    // (the admin panel's Suspend sets only status; is_approved stays true)
+    .or('status.is.null,status.neq.suspended')
     .not('fcm_token', 'is', null))
     .catch(() => ({ data: [] }));
 
