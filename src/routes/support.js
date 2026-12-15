@@ -33,15 +33,25 @@ router.post(
     // Oct 30 2026: the waitlist captured ZERO emails from July to now because
     // of this constraint; always verify POST → row, not just HTTP 200.
     const WAITLIST_SYSTEM_USER_ID = '1ec7604f-c633-4edb-a47f-615d3abaf104'; // waitlist@dapperdriver.com
+    // Bot trap: the website forms carry a field a person cannot see or reach
+    // ("message"). Only a script that fills every field sends text in it. Such a
+    // sign-up is KEPT but set aside — different subject (so the launch-email list,
+    // which reads "Waitlist signup%", never includes it) and status closed — rather
+    // than dropped, so a false alarm is visible and nothing vanishes silently.
+    // The reply is the same either way, so the script learns nothing.
+    const trapText = req.body.message == null ? '' : String(req.body.message).trim();
+    const trapped = trapText.length > 0;
     const { error } = await supabaseAdmin.from('support_tickets').insert({
       ticket_number: generateTicketNumber(),
       user_id: WAITLIST_SYSTEM_USER_ID,
       user_email: req.body.email,
       user_role: 'shopper',
       category: 'other',
-      subject: `Waitlist signup (${source})`,
-      description: `Joined the waitlist via ${source}${req.body.city ? `, city: ${String(req.body.city).slice(0, 60)}` : ''}.`,
-      status: 'open',
+      subject: trapped ? `Blocked sign-up, bot trap (${source})` : `Waitlist signup (${source})`,
+      description: trapped
+        ? `Set aside: the hidden trap field on ${source} was filled in, which a person cannot do. Not on the waitlist and will not be emailed. The field held: "${trapText.slice(0, 60).replace(/[^\x20-\x7E]/g, ' ')}"`
+        : `Joined the waitlist via ${source}${req.body.city ? `, city: ${String(req.body.city).slice(0, 60)}` : ''}.`,
+      status: trapped ? 'closed' : 'open',
       priority: 'low',
     });
     if (error) console.warn('[WAITLIST] insert failed:', error.message);
